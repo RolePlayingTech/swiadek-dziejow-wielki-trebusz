@@ -9,9 +9,27 @@ import React, {
   useState,
   type ErrorInfo,
   type ReactNode,
+  type RefObject,
 } from "react";
 import * as THREE from "three";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
+
+// @react-three/fiber@9.6 wewnętrznie inicjuje `new THREE.Clock()` przy tworzeniu store,
+// co w three@0.183 emituje komunikat o deprecjacji; wyciszamy wyłącznie ten wpis przy użyciu oficjalnego API Three.js.
+if (typeof THREE.setConsoleFunction === "function") {
+  THREE.setConsoleFunction((type, message, ...params) => {
+    if (
+      type === "warn" &&
+      typeof message === "string" &&
+      message.includes("THREE.Clock: This module has been deprecated")
+    ) {
+      return;
+    }
+    if (type === "error") console.error(message, ...params);
+    else if (type === "warn") console.warn(message, ...params);
+    else console.log(message, ...params);
+  });
+}
 import { Environment, Html, Lightformer, OrbitControls } from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import type {
@@ -40,6 +58,7 @@ export interface TrebuchetCanvasProps<TCapture = CanvasCaptureFn> {
   mission: SiegeMission;
   activeResult: ShotSimulationResult | null;
   playbackTimeS: number;
+  playbackTimeRef?: RefObject<number>;
   isFiring: boolean;
   slowMotion?: boolean;
   showVectors?: boolean;
@@ -53,19 +72,45 @@ export interface TrebuchetCanvasProps<TCapture = CanvasCaptureFn> {
   canvasCaptureRef?: { current: TCapture | null } | null;
 }
 
-function detectWebGLSupport(): boolean {
+interface WebGLRuntimeCaps {
+  supported: boolean;
+  isSoftware: boolean;
+  isMobile: boolean;
+}
+
+function detectWebGLCapabilities(): WebGLRuntimeCaps {
   if (typeof window === "undefined" || typeof document === "undefined") {
-    return true;
+    return { supported: true, isSoftware: false, isMobile: false };
   }
+  const win = window as Window & { __TREBUSZ_FORCE_NO_WEBGL?: boolean };
+  if (win.__TREBUSZ_FORCE_NO_WEBGL === true) {
+    return { supported: false, isSoftware: false, isMobile: window.innerWidth < 768 };
+  }
+  const isMobile = window.innerWidth < 768;
   try {
     const testCanvas = document.createElement("canvas");
-    const ctx =
-      testCanvas.getContext("webgl2") ||
-      testCanvas.getContext("webgl") ||
-      testCanvas.getContext("experimental-webgl");
-    return Boolean(ctx);
+    const gl =
+      (testCanvas.getContext("webgl2") as WebGLRenderingContext | null) ||
+      (testCanvas.getContext("webgl") as WebGLRenderingContext | null) ||
+      (testCanvas.getContext("experimental-webgl") as WebGLRenderingContext | null);
+    if (!gl) {
+      return { supported: false, isSoftware: false, isMobile };
+    }
+    let isSoftware = false;
+    try {
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      const renderer = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "")
+        : String(gl.getParameter(gl.RENDERER) || "");
+      if (/swiftshader|llvmpipe|lavapipe|software|basic render driver/i.test(renderer)) {
+        isSoftware = true;
+      }
+    } catch {
+      // ignore renderer query error
+    }
+    return { supported: true, isSoftware, isMobile };
   } catch {
-    return false;
+    return { supported: false, isSoftware: false, isMobile };
   }
 }
 
@@ -101,6 +146,18 @@ class WebGLErrorBoundary extends Component<
     }
     return this.props.children;
   }
+}
+
+/**
+ * Wymusza odświeżenie pojedynczej klatki R3F w trybie frameloop="demand" przy zmianie parametrów.
+ */
+function DemandInvalidator({ deps }: { deps: ReadonlyArray<unknown> }) {
+  const { invalidate } = useThree();
+  useEffect(() => {
+    invalidate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  return null;
 }
 
 /**
@@ -140,9 +197,8 @@ function SiegeTwilightSky() {
             col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 1.0, t));
           } else {
             float t = (h - 0.18) / 0.82;
-            col = mix(uMidColor, uTopColor, pow(clamp(t, 0.0, 1.0), 0.72));
+            col = mix(uMidColor, uTopColor, pow(clamp(t, 0.0, 0.0 + 1.0), 0.72));
           }
-          // Subtelna łuna zachodzącego słońca za zamkiem (+X)
           float sunGlow = pow(max(0.0, dot(dir, normalize(vec3(0.88, 0.11, -0.32)))), 14.0);
           col += vec3(0.52, 0.22, 0.06) * sunGlow;
           gl_FragColor = vec4(col, 1.0);
@@ -170,6 +226,7 @@ function SiegeTwilightSky() {
 function TrajectoryArcs({
   activeResult,
   playbackTimeS,
+  playbackTimeRef,
   isFiring,
   isIncendiary,
   ghostFrames,
@@ -177,12 +234,12 @@ function TrajectoryArcs({
 }: {
   activeResult: ShotSimulationResult | null;
   playbackTimeS: number;
+  playbackTimeRef?: RefObject<number>;
   isFiring: boolean;
   isIncendiary: boolean;
   ghostFrames?: ReadonlyArray<{ x: number; y: number }> | null;
   ghostLabel?: string | null;
 }) {
-  // Złota parabola Ducha Rywala (stała geometria rurowa, 1 draw call)
   const { ghostGeo, ghostApex } = useMemo(() => {
     if (!ghostFrames || ghostFrames.length < 2) {
       return { ghostGeo: null, ghostApex: null };
@@ -218,7 +275,6 @@ function TrajectoryArcs({
     return { ghostGeo: tube, ghostApex: apexPt };
   }, [ghostFrames]);
 
-  // Dynamiczny bufor smugi aktualnego strzału aktualizowany w useFrame bez alokacji!
   const MAX_TRAIL_PTS = 140;
   const trailLineObj = useMemo(() => {
     const geo = new THREE.BufferGeometry();
@@ -238,21 +294,22 @@ function TrajectoryArcs({
   useFrame(() => {
     const geo = trailLineObj.geometry;
     const attr = geo.getAttribute("position") as THREE.BufferAttribute;
+    const currentT = playbackTimeRef ? playbackTimeRef.current : playbackTimeS;
 
-    if (!activeResult || (!isFiring && playbackTimeS <= 0)) {
+    if (!activeResult || (!isFiring && currentT <= 0)) {
       geo.setDrawRange(0, 0);
       return;
     }
 
     const frames = activeResult.frames;
     const relT = activeResult.releaseTimeS * 0.65;
-    if (playbackTimeS <= relT || frames.length < 2) {
+    if (currentT <= relT || frames.length < 2) {
       geo.setDrawRange(0, 0);
       return;
     }
 
     let validEndIdx = 0;
-    while (validEndIdx < frames.length - 1 && frames[validEndIdx].t < playbackTimeS) {
+    while (validEndIdx < frames.length - 1 && frames[validEndIdx].t < currentT) {
       validEndIdx++;
     }
 
@@ -345,8 +402,8 @@ function CanvasCaptureBridge<TCapture>({
 }
 
 /**
- * Reżyser kamery obsługujący 5 trybów, przesunięcie kadru mobilnego (setViewOffset dla width < 640),
- * dynamiczną Kamerę Kuli (Bullet-Cam) i wstrząs kamery (camera shake) w chwili uderzenia.
+ * Reżyser kamery obsługujący 5 trybów, pionowy kadr mobilny 390x844 (obejmujący jednocześnie blidę i zamek 167m!),
+ * dynamiczną Kamerę Kuli (Bullet-Cam) i wstrząs kamery w chwili uderzenia.
  */
 function SiegeCameraRig({
   cameraMode,
@@ -354,6 +411,7 @@ function SiegeCameraRig({
   mission,
   activeResult,
   playbackTimeS,
+  playbackTimeRef,
   isFiring,
   slowMotion,
   isDraggingPart,
@@ -365,38 +423,34 @@ function SiegeCameraRig({
   mission: SiegeMission;
   activeResult: ShotSimulationResult | null;
   playbackTimeS: number;
+  playbackTimeRef?: RefObject<number>;
   isFiring: boolean;
   slowMotion: boolean;
   isDraggingPart: boolean;
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
   userOrbitedRef: React.MutableRefObject<boolean>;
 }) {
-  const { camera, size } = useThree();
+  const { camera, size, invalidate } = useThree();
   const desiredPos = useRef(new THREE.Vector3(-58, 15.2, 42));
   const desiredTarget = useRef(new THREE.Vector3(18, 11.2, -1.2));
+  const hasSnappedInitialPoseRef = useRef(false);
+  const shakeClockRef = useRef(0);
 
-  const hasSettledImpact =
-    Boolean(activeResult) &&
-    !isFiring &&
-    playbackTimeS >= (activeResult?.impactTimeS ?? Infinity);
-
-  // Resetujemy flagę ręcznego obrotu przy zmianie trybu kamery, misji lub starcie strzału
   useEffect(() => {
     userOrbitedRef.current = false;
   }, [cameraMode, mission.id, isFiring, userOrbitedRef]);
 
-  // Przesunięcie osi optycznej (tilt-shift viewOffset), aby środek ciężkości sceny
-  // mieścił się czysto w oknie między górnym paskiem a dolnym pulpitem sterowania!
   useEffect(() => {
     if (!(camera instanceof THREE.PerspectiveCamera)) return;
 
-    const isMobileNarrow = size.width < 640;
-    const isShortMobile = isMobileNarrow && size.height < 720;
+    const aspect = size.width / Math.max(1, size.height);
+    const isPortrait = aspect < 0.82 || size.width < 640;
+    const isShortMobile = isPortrait && size.height < 720;
     const useHudOffset =
       !isFiring && (cameraMode === "auto" || cameraMode === "trebuchet");
 
     if (useHudOffset) {
-      const yFrac = isShortMobile ? 0.215 : isMobileNarrow ? 0.205 : 0.11;
+      const yFrac = isShortMobile ? 0.13 : isPortrait ? 0.115 : 0.11;
       const yOffset = Math.round(size.height * yFrac);
       camera.setViewOffset(size.width, size.height, 0, yOffset, size.width, size.height);
     } else {
@@ -404,27 +458,35 @@ function SiegeCameraRig({
     }
 
     if (cameraMode === "overview") {
-      camera.fov = isMobileNarrow ? 36 : 33;
+      camera.fov = isPortrait ? 58 : 34;
     } else if (cameraMode === "prong_zoom") {
-      camera.fov = 26;
+      camera.fov = isPortrait ? 32 : 26;
     } else {
-      camera.fov = isMobileNarrow ? 36 : 32;
+      camera.fov = isPortrait ? 56 : 32;
     }
     camera.updateProjectionMatrix();
+    invalidate();
 
     return () => {
       camera.clearViewOffset();
       camera.updateProjectionMatrix();
     };
-  }, [camera, size.width, size.height, isFiring, cameraMode]);
+  }, [camera, size.width, size.height, isFiring, cameraMode, invalidate]);
 
-  useFrame((state, delta) => {
+  useFrame((_state, delta) => {
     const dt = Math.min(0.05, delta);
-    // Nie ruszamy kamery pod palcem gracza, gdy przeciąga on uchwyt 3D!
+    shakeClockRef.current += dt;
     if (isDraggingPart) return;
 
-    const pose = sampleTrebuchetPose(activeResult, playbackTimeS, config, isFiring);
-    const isMobile = size.width < 640;
+    const currentT = playbackTimeRef ? playbackTimeRef.current : playbackTimeS;
+    const hasSettledImpact =
+      Boolean(activeResult) &&
+      !isFiring &&
+      currentT >= (activeResult?.impactTimeS ?? Infinity);
+
+    const pose = sampleTrebuchetPose(activeResult, currentT, config, isFiring);
+    const aspect = size.width / Math.max(1, size.height);
+    const isPortrait = aspect < 0.82 || size.width < 640;
     const activeTracking =
       (isFiring && (cameraMode === "auto" || cameraMode === "follow")) ||
       cameraMode === "prong_zoom";
@@ -434,18 +496,16 @@ function SiegeCameraRig({
     }
 
     if (cameraMode === "prong_zoom") {
-      // Makro-zbliżenie na żelazny palec spustowy na czubku belki i ześlizgujący się pierścień
       desiredTarget.current.set(pose.tipX + 0.35, pose.tipY - 0.05, 0);
       desiredPos.current.set(
         pose.tipX - 1.25,
         pose.tipY + 0.55,
-        isMobile ? 6.0 : 4.65
+        isPortrait ? 5.6 : 4.65
       );
     } else if (cameraMode === "overview") {
-      // Szeroka panorama pola bitwy od obozu (-32 m) po zamek krzyżacki (+castleDistanceM)
       const midX = mission.castleDistanceM * 0.42;
       const span = mission.castleDistanceM + 70;
-      const distZ = isMobile ? span * 1.38 : span * 0.78;
+      const distZ = isPortrait ? span * 0.92 : span * 0.78;
       desiredTarget.current.set(midX, 11.5, 0);
       desiredPos.current.set(midX - 12, 28, distZ);
     } else if (
@@ -453,29 +513,25 @@ function SiegeCameraRig({
       (cameraMode === "auto" && (isFiring || hasSettledImpact))
     ) {
       if ((!isFiring && !hasSettledImpact) || !activeResult) {
-        // Skupienie na koszu procy w korycie startowym
         desiredTarget.current.set(pose.projX + 4, pose.projY + 2.5, 0);
-        desiredPos.current.set(pose.projX - 18, 6.2, isMobile ? 12 : 14);
+        desiredPos.current.set(pose.projX - 18, 6.2, isPortrait ? 12 : 14);
       } else {
         const relT = activeResult.releaseTimeS;
         const impT = activeResult.impactTimeS;
 
-        if (playbackTimeS <= relT + 0.06) {
-          // Faza 1: Rozpędzanie ramienia i smagnięcie procy przez pion
+        if (currentT <= relT + 0.06) {
           desiredTarget.current.set(
             pose.tipX * 0.45 + pose.projX * 0.55,
             Math.max(5.5, pose.tipY * 0.5 + pose.projY * 0.5),
             0
           );
-          desiredPos.current.set(-34, 13.0, isMobile ? 18.5 : 23.0);
-        } else if (playbackTimeS < impT) {
-          // Faza 2: Dynamiczna Kamera Kuli (Bullet-Cam) lecąca za wirującym głazem
-          // (w stronę zamku +X albo w tył na własny obóz -X przy samobóju!)
+          desiredPos.current.set(-34, 13.0, isPortrait ? 18.5 : 23.0);
+        } else if (currentT < impT) {
           const dirX = pose.projVx < -1.0 ? -1 : 1;
           desiredPos.current.set(
-            pose.projX - dirX * (isMobile ? 19.5 : 16.5),
+            pose.projX - dirX * (isPortrait ? 19.5 : 16.5),
             Math.max(2.8, pose.projY + 2.6),
-            isMobile ? 8.8 : 10.2
+            isPortrait ? 8.8 : 10.2
           );
           desiredTarget.current.set(
             pose.projX + dirX * 26,
@@ -483,32 +539,44 @@ function SiegeCameraRig({
             0
           );
         } else {
-          // Faza 3: Uderzenie w mur / Gdanisko / fosę / kocioł w obozie + zatrzymanie na wyłomie po strzale!
           const dirX = activeResult.impactDistanceM < -4 ? -1 : 1;
           const ix = activeResult.impactDistanceM;
           const iy = Math.max(1.4, activeResult.impactHeightM);
           desiredPos.current.set(
-            ix - dirX * (isMobile ? 27 : 23),
+            ix - dirX * (isPortrait ? 27 : 23),
             Math.max(4.8, iy + 4.2),
-            isMobile ? 14.0 : 16.5
+            isPortrait ? 14.0 : 16.5
           );
           desiredTarget.current.set(ix, iy + (hasSettledImpact ? 1.2 : 0), 0);
         }
       }
     } else {
       // Spoczynkowy kadr heroiczny ("trebuchet" lub "auto" przed strzałem):
-      // Pełna sylwetka 15,9-metrowej blidy od kołowrotu i palca po koryto + zamek krzyżacki na horyzoncie!
-      const beamUprightLift = activeResult && playbackTimeS > 0 ? 3.4 : 0;
-      if (isMobile) {
-        desiredPos.current.set(-66.0, 15.0 + beamUprightLift * 0.6, 18.5);
-        desiredTarget.current.set(24.0, 10.2 + beamUprightLift, -0.8);
+      // Na pionowym ekranie mobilnym (390x844) FOV 56° + kadr [-54, 16.5, 14.5] -> [48, 10.2, 0]
+      // pokazuje jednocześnie pełną sylwetkę blidy po lewej ORAZ zamek docelowy 167..245 m po prawej!
+      const beamUprightLift = activeResult && currentT > 0 ? 3.4 : 0;
+      if (isPortrait) {
+        desiredPos.current.set(-54.0, 16.5 + beamUprightLift * 0.5, 14.5);
+        desiredTarget.current.set(48.0, 10.2 + beamUprightLift * 0.7, 0.0);
       } else {
         desiredPos.current.set(-58.0, 15.2 + beamUprightLift * 0.6, 42.0);
         desiredTarget.current.set(18.0, 11.2 + beamUprightLift, -1.2);
       }
     }
 
-    const lerpRate = activeTracking ? (slowMotion ? 5.5 : 8.5) : 5.0;
+    if (!hasSnappedInitialPoseRef.current) {
+      hasSnappedInitialPoseRef.current = true;
+      camera.position.copy(desiredPos.current);
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(desiredTarget.current);
+        controlsRef.current.update();
+      } else {
+        camera.lookAt(desiredTarget.current);
+      }
+      return;
+    }
+
+    const lerpRate = activeTracking ? (slowMotion ? 5.5 : 8.5) : 6.0;
     const alpha = 1 - Math.exp(-lerpRate * dt);
 
     camera.position.lerp(desiredPos.current, alpha);
@@ -519,14 +587,13 @@ function SiegeCameraRig({
       camera.lookAt(desiredTarget.current);
     }
 
-    // Efekt wstrząsu kamery (camera shake) w momencie uderzenia głazu!
-    if (activeResult && isFiring && playbackTimeS >= activeResult.impactTimeS) {
-      const dtImpact = playbackTimeS - activeResult.impactTimeS;
+    if (activeResult && isFiring && currentT >= activeResult.impactTimeS) {
+      const dtImpact = currentT - activeResult.impactTimeS;
       if (dtImpact >= 0 && dtImpact < 1.15) {
         const energyFactor = Math.min(1.6, Math.max(0.45, activeResult.kineticEnergyKj / 140));
         const decay = Math.exp(-dtImpact * 5.2);
         const amp = 0.42 * energyFactor * decay;
-        const t = state.clock.elapsedTime * 46;
+        const t = shakeClockRef.current * 46;
         camera.position.x += Math.sin(t * 1.1) * amp;
         camera.position.y += Math.cos(t * 1.37) * amp * 0.85;
         camera.position.z += Math.sin(t * 0.83) * amp * 0.55;
@@ -540,7 +607,7 @@ function SiegeCameraRig({
 /**
  * Bezpieczny, w pełni interaktywny widok 2D SVG/Canvas uruchamiany wyłącznie przy całkowitym braku WebGL.
  */
-function Fallback2DSiegeView<TCapture>({
+export function Fallback2DSiegeView<TCapture>({
   config,
   mission,
   activeResult,
@@ -591,6 +658,7 @@ function Fallback2DSiegeView<TCapture>({
     return ghostFrames
       .map((p, idx) => `${idx === 0 ? "M" : "L"}${mapX(p.x).toFixed(1)},${mapY(p.y).toFixed(1)}`)
       .join(" ");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ghostFrames, mission.castleDistanceM]);
 
   const shotPath = useMemo(() => {
@@ -599,6 +667,7 @@ function Fallback2DSiegeView<TCapture>({
       .filter((f) => f.t <= Math.max(0.05, playbackTimeS))
       .map((f, idx) => `${idx === 0 ? "M" : "L"}${mapX(f.projX).toFixed(1)},${mapY(f.projY).toFixed(1)}`)
       .join(" ");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeResult, playbackTimeS, mission.castleDistanceM]);
 
   return (
@@ -607,8 +676,9 @@ function Fallback2DSiegeView<TCapture>({
         viewBox="0 0 840 460"
         className="h-full w-full"
         preserveAspectRatio="xMidYMid meet"
+        role="img"
+        aria-label="Schemat balistyczny 2D: średniowieczny trebusz i zamek Zakonu"
       >
-        {/* Grunt i fosa */}
         <rect x="0" y="380" width="840" height="80" fill="#231f18" />
         <rect
           x={mapX(mission.castleDistanceM - 15)}
@@ -618,14 +688,12 @@ function Fallback2DSiegeView<TCapture>({
           fill="#17303a"
         />
 
-        {/* Obóz oblężniczy (-X) */}
         <polygon
           points={`${mapX(-28)},380 ${mapX(-24)},352 ${mapX(-20)},380`}
           fill="#b91c1c"
         />
         <circle cx={mapX(-24)} cy="375" r="5" fill="#434850" />
 
-        {/* Zamek krzyżacki i Gdanisko (+X) */}
         <rect
           x={mapX(mission.castleDistanceM)}
           y={mapY(16)}
@@ -649,7 +717,6 @@ function Fallback2DSiegeView<TCapture>({
           strokeWidth="2.5"
         />
 
-        {/* Duch Rywala */}
         {ghostPath && (
           <path
             d={ghostPath}
@@ -661,12 +728,10 @@ function Fallback2DSiegeView<TCapture>({
           />
         )}
 
-        {/* Smuga strzału */}
         {shotPath && (
           <path d={shotPath} fill="none" stroke="#fef08a" strokeWidth="3" />
         )}
 
-        {/* Kozioł trebusza i belka */}
         <polygon
           points={`${mapX(-6)},380 ${mapX(0)},${mapY(AXLE_HEIGHT_M)} ${mapX(6)},380`}
           fill="none"
@@ -698,8 +763,7 @@ function Fallback2DSiegeView<TCapture>({
         />
       </svg>
 
-      {/* Kompaktowy pasek awaryjnej interakcji 2D */}
-      <div className="pointer-events-auto absolute top-3 left-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-stone-950/80 px-3 py-2 text-xs text-stone-200 backdrop-blur-md">
+      <div className="pointer-events-auto absolute top-24 left-3 flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-stone-950/88 px-3 py-2 text-xs text-stone-200 backdrop-blur-md sm:top-16">
         <span className="font-mono text-amber-300">
           Tryb schematu 2D {ghostLabel ? `• ${ghostLabel}` : ""}
         </span>
@@ -710,7 +774,7 @@ function Fallback2DSiegeView<TCapture>({
             onFirstInteract?.();
             onChangeProngAngle(Math.max(0, config.prongAngleDeg - 5));
           }}
-          className="rounded bg-stone-800 px-2 py-1 hover:bg-stone-700 disabled:opacity-40"
+          className="min-h-[44px] rounded-lg bg-stone-800 px-3 py-2 font-semibold hover:bg-stone-700 disabled:opacity-40"
         >
           Palec -5°
         </button>
@@ -721,7 +785,7 @@ function Fallback2DSiegeView<TCapture>({
             onFirstInteract?.();
             onChangeProngAngle(Math.min(80, config.prongAngleDeg + 5));
           }}
-          className="rounded bg-stone-800 px-2 py-1 hover:bg-stone-700 disabled:opacity-40"
+          className="min-h-[44px] rounded-lg bg-stone-800 px-3 py-2 font-semibold hover:bg-stone-700 disabled:opacity-40"
         >
           Palec +5°
         </button>
@@ -734,7 +798,7 @@ function Fallback2DSiegeView<TCapture>({
               config.counterweightMassKg >= 16000 ? 3000 : config.counterweightMassKg + 1000
             );
           }}
-          className="rounded bg-stone-800 px-2 py-1 hover:bg-stone-700 disabled:opacity-40"
+          className="min-h-[44px] rounded-lg bg-stone-800 px-3 py-2 font-semibold hover:bg-stone-700 disabled:opacity-40"
         >
           Skrzynia {(config.counterweightMassKg / 1000).toFixed(1).replace(".", ",")} t
         </button>
@@ -745,7 +809,7 @@ function Fallback2DSiegeView<TCapture>({
             onFirstInteract?.();
             onPullTrigger();
           }}
-          className="rounded bg-red-700 px-2.5 py-1 font-semibold text-amber-100 hover:bg-red-600 disabled:opacity-40"
+          className="min-h-[44px] rounded-lg bg-red-700 px-3.5 py-2 font-semibold text-amber-100 hover:bg-red-600 disabled:opacity-40"
         >
           Zwolnij spust!
         </button>
@@ -762,6 +826,7 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
     mission,
     activeResult,
     playbackTimeS,
+    playbackTimeRef,
     isFiring,
     slowMotion = false,
     showVectors = false,
@@ -775,16 +840,36 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
     canvasCaptureRef,
   } = props;
 
-  const [webglSupported, setWebglSupported] = useState(true);
+  const [caps, setCaps] = useState<WebGLRuntimeCaps>(() => detectWebGLCapabilities());
   const [isDraggingPart, setIsDraggingPart] = useState(false);
+  const [isOrbiting, setIsOrbiting] = useState(false);
+  const [isCameraSettling, setIsCameraSettling] = useState(false);
   const [hasInteracted, setHasInteracted] = useState(false);
 
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const userOrbitedRef = useRef(false);
 
   useEffect(() => {
-    setWebglSupported(detectWebGLSupport());
+    setCaps(detectWebGLCapabilities());
+    const onResize = () => {
+      setCaps((prev) => ({
+        ...prev,
+        isMobile: window.innerWidth < 768,
+      }));
+    };
+    window.addEventListener("resize", onResize, { passive: true });
+    return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  // Krótkie okno płynnego przestawienia kamery przy zmianie trybu kamery lub dystansu misji,
+  // po którym pętla R3F wraca do frameloop="demand" (0 FPS w spoczynku!).
+  useEffect(() => {
+    setIsCameraSettling(true);
+    const timer = window.setTimeout(() => {
+      setIsCameraSettling(false);
+    }, 620);
+    return () => window.clearTimeout(timer);
+  }, [cameraMode, mission.id, mission.castleDistanceM, mission.targetZone]);
 
   const handleFirstInteract = useCallback(() => {
     setHasInteracted(true);
@@ -793,7 +878,7 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
 
   const fallbackNode = <Fallback2DSiegeView {...props} />;
 
-  if (!webglSupported) {
+  if (!caps.supported) {
     return fallbackNode;
   }
 
@@ -801,67 +886,95 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
     !isDraggingPart &&
     !(isFiring && (cameraMode === "auto" || cameraMode === "follow"));
 
+  const isCanvasActive =
+    isFiring || isDraggingPart || isOrbiting || isCameraSettling;
+
+  const canvasDpr: [number, number] = caps.isSoftware
+    ? [1, 1]
+    : caps.isMobile
+      ? [1, 1.25]
+      : [1, 1.5];
+
   return (
     <WebGLErrorBoundary fallback={fallbackNode}>
       <div className="relative h-full w-full touch-none overflow-hidden select-none">
         <Canvas
-          shadows={{ type: THREE.PCFShadowMap }}
-          dpr={[1, 2]}
-          camera={{ position: [-58, 15.2, 42], fov: 32, near: 0.4, far: 650 }}
+          frameloop={isCanvasActive ? "always" : "demand"}
+          shadows={caps.isSoftware ? false : { type: THREE.PCFShadowMap }}
+          dpr={canvasDpr}
+          camera={{
+            position: caps.isMobile ? [-54, 16.5, 14.5] : [-58, 15.2, 42],
+            fov: caps.isMobile ? 56 : 32,
+            near: 0.4,
+            far: 650,
+          }}
           gl={{
-            antialias: true,
+            antialias: !caps.isSoftware,
             powerPreference: "high-performance",
             preserveDrawingBuffer: false,
           }}
           onCreated={({ gl }) => {
-            gl.toneMapping = THREE.ACESFilmicToneMapping;
+            gl.toneMapping = caps.isSoftware
+              ? THREE.NoToneMapping
+              : THREE.ACESFilmicToneMapping;
             gl.toneMappingExposure = 1.12;
           }}
         >
-          {/* Atmosferyczna mgła zmierzchowa */}
+          <DemandInvalidator
+            deps={[
+              config,
+              mission,
+              activeResult,
+              playbackTimeS,
+              isFiring,
+              showVectors,
+              cameraMode,
+              ghostFrames,
+              hasInteracted,
+            ]}
+          />
+
           <fog attach="fog" args={["#1d1b29", 95, 445]} />
 
-          {/* Proceduralne niebo zmierzchowe */}
           <SiegeTwilightSky />
 
-          {/* Proceduralna mapa środowiskowa PBR (0 plików .hdr, 1 wypalenie na starcie!) */}
-          <Environment resolution={256} frames={1}>
-            {/* Zachodzące słońce nad horyzontem */}
-            <Lightformer
-              form="rect"
-              intensity={3.4}
-              color="#ff9447"
-              scale={[24, 6, 1]}
-              position={[35, 6, -12]}
-              target={[0, 0, 0]}
-            />
-            {/* Chłodny błękit zenitu */}
-            <Lightformer
-              form="ring"
-              intensity={1.1}
-              color="#5b7aa6"
-              scale={[30, 30, 1]}
-              position={[0, 32, 0]}
-              rotation={[Math.PI * 0.5, 0, 0]}
-            />
-            {/* Ciepły odblask ognisk i pochodni od dołu */}
-            <Lightformer
-              form="rect"
-              intensity={1.25}
-              color="#d97706"
-              scale={[18, 10, 1]}
-              position={[-22, -4, 10]}
-              target={[0, 6, 0]}
-            />
-          </Environment>
+          {!caps.isSoftware && (
+            <Environment resolution={128} frames={1}>
+              <Lightformer
+                form="rect"
+                intensity={3.4}
+                color="#ff9447"
+                scale={[24, 6, 1]}
+                position={[35, 6, -12]}
+                target={[0, 0, 0]}
+              />
+              <Lightformer
+                form="ring"
+                intensity={1.1}
+                color="#5b7aa6"
+                scale={[30, 30, 1]}
+                position={[0, 32, 0]}
+                rotation={[Math.PI * 0.5, 0, 0]}
+              />
+              <Lightformer
+                form="rect"
+                intensity={1.25}
+                color="#d97706"
+                scale={[18, 10, 1]}
+                position={[-22, -4, 10]}
+                target={[0, 6, 0]}
+              />
+            </Environment>
+          )}
 
-          {/* Oświetlenie sceny: niskie słońce o zachodzie + wypełnienie nieba + blask pochodni przy blidzie */}
-          <hemisphereLight args={["#7c93bd", "#36281c", 0.68]} />
+          <hemisphereLight
+            args={["#7c93bd", "#36281c", caps.isSoftware ? 1.05 : 0.68]}
+          />
           <directionalLight
             position={[68, 34, 42]}
-            intensity={2.65}
+            intensity={caps.isSoftware ? 3.0 : 2.65}
             color="#ffb56b"
-            castShadow
+            castShadow={!caps.isSoftware}
             shadow-mapSize={[1024, 1024]}
             shadow-bias={-0.0004}
             shadow-camera-near={10}
@@ -871,29 +984,32 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
             shadow-camera-top={32}
             shadow-camera-bottom={-12}
           />
-          {/* Ciepły blask pochodni saperskiej oświetlający palec spustowy i sznur z przodu */}
-          <pointLight
-            position={[-9.5, 4.2, 4.2]}
-            color="#ff8c2b"
-            intensity={11}
-            distance={24}
-            decay={2}
-          />
-          {/* Ciepłe kontrowe światło wydobywające bryłę dębowej skrzyni przeciwwagi i głazów na tle zmierzchu */}
-          <pointLight
-            position={[4.2, 10.8, 5.2]}
-            color="#ffb36b"
-            intensity={8.5}
-            distance={18}
-            decay={2}
-          />
+          {!caps.isSoftware && (
+            <>
+              <pointLight
+                position={[-9.5, 4.2, 4.2]}
+                color="#ff8c2b"
+                intensity={11}
+                distance={24}
+                decay={2}
+              />
+              <pointLight
+                position={[4.2, 10.8, 5.2]}
+                color="#ffb36b"
+                intensity={8.5}
+                distance={18}
+                decay={2}
+              />
+            </>
+          )}
 
-          {/* Historyczna 15,9-metrowa blida przeciwwagowa z uchwytami 3D */}
           <TrebuchetModel
             config={config}
             activeResult={activeResult}
             playbackTimeS={playbackTimeS}
+            playbackTimeRef={playbackTimeRef}
             isFiring={isFiring}
+            isSoftware={caps.isSoftware}
             showVectors={showVectors}
             hasInteracted={hasInteracted}
             isProngZoom={cameraMode === "prong_zoom"}
@@ -904,26 +1020,26 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
             onDragStateChange={setIsDraggingPart}
           />
 
-          {/* Zamek krzyżacki z Gdaniskiem i hurdycjami (+X) oraz obóz z kotłem grochówki (-X) */}
           <FortressAndCamp
             mission={mission}
             config={config}
             activeResult={activeResult}
             playbackTimeS={playbackTimeS}
+            playbackTimeRef={playbackTimeRef}
             isFiring={isFiring}
+            isSoftware={caps.isSoftware}
           />
 
-          {/* Smuga lotu oraz złota parabola Ducha Rywala */}
           <TrajectoryArcs
             activeResult={activeResult}
             playbackTimeS={playbackTimeS}
+            playbackTimeRef={playbackTimeRef}
             isFiring={isFiring}
             isIncendiary={config.projectileId === "smola_85"}
             ghostFrames={ghostFrames}
             ghostLabel={ghostLabel}
           />
 
-          {/* Kontrola kamery i OrbitControls bez uciekania panowania */}
           <OrbitControls
             ref={controlsRef}
             enabled={controlsEnabled}
@@ -938,6 +1054,10 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
             maxPolarAngle={Math.PI * 0.488}
             onStart={() => {
               userOrbitedRef.current = true;
+              setIsOrbiting(true);
+            }}
+            onEnd={() => {
+              setIsOrbiting(false);
             }}
           />
 
@@ -947,6 +1067,7 @@ export function TrebuchetCanvas<TCapture = CanvasCaptureFn>(
             mission={mission}
             activeResult={activeResult}
             playbackTimeS={playbackTimeS}
+            playbackTimeRef={playbackTimeRef}
             isFiring={isFiring}
             slowMotion={slowMotion}
             isDraggingPart={isDraggingPart}

@@ -5,7 +5,7 @@ import {
   SCORE_CAP,
   type GameModeId,
 } from "@/lib/config";
-import { sanitizeCallsign } from "@/lib/challengeCodec";
+import { sanitizeCallsign, type ParsedChallenge } from "@/lib/challengeCodec";
 
 export const MAX_COMMUNITY_BODY_BYTES = 2048 as const;
 
@@ -44,6 +44,7 @@ export interface CommunityStatsSnapshot {
 export interface CommunityGetResponse extends CommunityStatsSnapshot {
   ok: true;
   percentile: number | null;
+  verifiedChallenge?: ParsedChallenge | null;
 }
 
 export interface CommunityPostResponse extends CommunityStatsSnapshot {

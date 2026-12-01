@@ -175,11 +175,39 @@ export const PHYSICS_MODEL_NOTES: PhysicsModelEntry[] = [
  */
 export const SWIADEK_ECOSYSTEM_LINKS: EcosystemProjectLink[] = [
   {
-    id: "historia-polski",
-    titlePl: "Historia Polski",
-    subtitlePl: "Interaktywne opowieści i przełomy dziejowe od Piastów i Jagiellonów po XX wiek",
-    href: `${SITE_ORIGIN}/historia-polski/`,
-    tagPl: "Portal główny",
+    id: "youtube-kazimierz-wielki",
+    titlePl: "Film: Polska za Kazimierza Wielkiego",
+    subtitlePl: "Jak powstała sieć murowanych zamków i obronności Królestwa — film Świadka Dziejów",
+    href: "https://www.youtube.com/watch?v=sAvimujndDU",
+    tagPl: "Film na YouTube",
+  },
+  {
+    id: "historia-polski-grunwald",
+    titlePl: "Wielka Wojna i Grunwald 1410",
+    subtitlePl: "Rozdział interaktywnej Historii Polski: od blid oblężniczych po puszki prochowe pod Malborkiem",
+    href: `${SITE_ORIGIN}/historia-polski/grunwald/`,
+    tagPl: "Historia Polski",
+  },
+  {
+    id: "atlas-grunwald",
+    titlePl: "Kampania 1410 na Globusie 3D",
+    subtitlePl: "Twierdze państwa zakonnego i bitwa pod Grunwaldem w interaktywnym Atlasie 3D",
+    href: "https://atlas.swiadek-dziejow.pl/?event=grunwald",
+    tagPl: "Atlas 3D",
+  },
+  {
+    id: "artykul-kazimierz-wielki",
+    titlePl: "Polska za Kazimierza Wielkiego — zamki i reformy",
+    subtitlePl: "Flagowy esej źródłowy: sieć warowni królewskich, skarbowość i Akademia Krakowska",
+    href: `${SITE_ORIGIN}/artykuly-historyczne/polska-za-kazimierza-wielkiego-reformy-zamki-akademia-krakowska`,
+    tagPl: "Esej źródłowy",
+  },
+  {
+    id: "artykuly-historyczne",
+    titlePl: "Artykuły i Eseje Źródłowe",
+    subtitlePl: "Pogłębione analizy kronik, weryfikacja mitów i pełna bibliografia historyczna",
+    href: `${SITE_ORIGIN}/artykuly-historyczne`,
+    tagPl: "Czytelnia",
   },
   {
     id: "historia-technologii",
@@ -189,15 +217,8 @@ export const SWIADEK_ECOSYSTEM_LINKS: EcosystemProjectLink[] = [
     tagPl: "Inżynieria",
   },
   {
-    id: "atlas",
-    titlePl: "Atlas Historyczny Świadka Dziejów",
-    subtitlePl: "Granice, twierdze, szlaki wypraw krzyżackich i kampanie na żywej mapie",
-    href: "https://atlas.swiadek-dziejow.pl",
-    tagPl: "Kartografia",
-  },
-  {
     id: "milionerzy-1923",
-    titlePl: "Milionerzy 1923",
+    titlePl: "Milionerzy bez Chleba 1923",
     subtitlePl: "Symulator hiperinflacji marki polskiej i reformy walutowej Władysława Grabskiego",
     href: `${SITE_ORIGIN}/milionerzy-1923`,
     tagPl: "Gra historyczna",
@@ -210,17 +231,10 @@ export const SWIADEK_ECOSYSTEM_LINKS: EcosystemProjectLink[] = [
     tagPl: "Warsztat",
   },
   {
-    id: "artykuly-historyczne",
-    titlePl: "Artykuły Historyczne",
-    subtitlePl: "Pogłębione eseje źródłowe, analizy kronik i obalanie mitów popkultury",
-    href: `${SITE_ORIGIN}/artykuly-historyczne`,
-    tagPl: "Czytelnia",
-  },
-  {
     id: "youtube-swiadek-dziejow",
-    titlePl: "Świadek Dziejów na YouTube",
+    titlePl: "Kanał YouTube Świadek Dziejów",
     subtitlePl: "Oficjalny kanał filmowy — dokumentalne śledztwa, bitwy i tajemnice przeszłości",
     href: "https://www.youtube.com/@swiadek_dziejow",
-    tagPl: "Kanał YouTube",
+    tagPl: "Subskrybuj",
   },
 ];

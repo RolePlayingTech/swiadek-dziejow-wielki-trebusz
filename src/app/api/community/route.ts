@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CANONICAL_URL } from "@/lib/config";
-import { signChallengePayload } from "@/lib/challengeCodec";
+import { parseAndVerifyChallenge, signChallengePayload } from "@/lib/challengeCodec";
 import {
   MAX_COMMUNITY_BODY_BYTES,
   validateCommunitySubmission,
@@ -103,11 +103,16 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   }
 
   const { snapshot, percentile } = await getCommunityStats(scoreValidation.data);
+  const hasChallengeParam = searchParams.has("w") || searchParams.has("challenge");
+  const verifiedChallenge = hasChallengeParam
+    ? parseAndVerifyChallenge(searchParams)
+    : undefined;
 
   const responsePayload: CommunityGetResponse = {
     ok: true,
     ...snapshot,
     percentile,
+    ...(hasChallengeParam ? { verifiedChallenge } : {}),
   };
 
   return NextResponse.json(responsePayload, {

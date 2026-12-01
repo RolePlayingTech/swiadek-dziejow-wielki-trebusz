@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useId, useRef, useState } from "react";
-import gsap from "gsap";
 import {
   BookOpen,
   Compass,
@@ -18,6 +17,7 @@ import {
   SWIADEK_ECOSYSTEM_LINKS,
 } from "@/data/historicalSources";
 import { TREBUCHET_DIMENSIONS } from "@/engine/trebuchetPhysics";
+import { trackEcoCrossNav, trackOutboundYouTubeClick } from "@/lib/analytics";
 
 export type HistoricalDrawerTabId = "wszystkie" | "fakty" | "mity" | "fizyka";
 
@@ -100,7 +100,7 @@ export function HistoricalSourcesDrawer({
     };
   });
 
-  // Animacja wejścia szuflady (GSAP) z poszanowaniem prefers-reduced-motion
+  // Animacja wejścia szuflady (leniwe pobranie GSAP dopiero przy otwarciu) z poszanowaniem prefers-reduced-motion
   useEffect(() => {
     if (!effectiveOpen) return;
     const prefersReduced =
@@ -108,24 +108,36 @@ export function HistoricalSourcesDrawer({
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (prefersReduced) return;
 
-    const ctx = gsap.context(() => {
-      if (overlayRef.current) {
-        gsap.fromTo(
-          overlayRef.current,
-          { opacity: 0 },
-          { opacity: 1, duration: 0.38, ease: "power2.out" }
-        );
-      }
-      if (panelRef.current) {
-        gsap.fromTo(
-          panelRef.current,
-          { x: 56, opacity: 0 },
-          { x: 0, opacity: 1, duration: 0.55, ease: "expo.out" }
-        );
-      }
-    });
+    let cancelled = false;
+    let revertFn: (() => void) | null = null;
 
-    return () => ctx.revert();
+    import("gsap")
+      .then(({ default: gsap }) => {
+        if (cancelled) return;
+        const ctx = gsap.context(() => {
+          if (overlayRef.current) {
+            gsap.fromTo(
+              overlayRef.current,
+              { opacity: 0 },
+              { opacity: 1, duration: 0.38, ease: "power2.out" }
+            );
+          }
+          if (panelRef.current) {
+            gsap.fromTo(
+              panelRef.current,
+              { x: 56, opacity: 0 },
+              { x: 0, opacity: 1, duration: 0.55, ease: "expo.out" }
+            );
+          }
+        });
+        revertFn = () => ctx.revert();
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      revertFn?.();
+    };
   }, [effectiveOpen]);
 
   // Kaskadowe odsłanianie kart po zmianie filtra
@@ -139,21 +151,31 @@ export function HistoricalSourcesDrawer({
     const cards = contentRef.current.querySelectorAll("[data-archival-card]");
     if (cards.length === 0) return;
 
-    const tween = gsap.fromTo(
-      cards,
-      { y: 16, opacity: 0 },
-      {
-        y: 0,
-        opacity: 1,
-        duration: 0.45,
-        stagger: 0.055,
-        ease: "power3.out",
-        clearProps: "transform",
-      }
-    );
+    let cancelled = false;
+    let killFn: (() => void) | null = null;
+
+    import("gsap")
+      .then(({ default: gsap }) => {
+        if (cancelled) return;
+        const tween = gsap.fromTo(
+          cards,
+          { y: 16, opacity: 0 },
+          {
+            y: 0,
+            opacity: 1,
+            duration: 0.45,
+            stagger: 0.055,
+            ease: "power3.out",
+            clearProps: "transform",
+          }
+        );
+        killFn = () => tween.kill();
+      })
+      .catch(() => {});
 
     return () => {
-      tween.kill();
+      cancelled = true;
+      killFn?.();
     };
   }, [effectiveOpen, activeTab]);
 
@@ -220,7 +242,7 @@ export function HistoricalSourcesDrawer({
                   type="button"
                   onClick={handleClose}
                   aria-label="Zamknij kompendium źródłowe"
-                  className="rounded-lg border border-[#d4a054]/30 bg-[#120f18] p-2 text-[#d4a054] transition-colors hover:border-[#d4a054] hover:bg-[#1d1826] hover:text-[#fff6e5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#d4a054]"
+                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#d4a054]/30 bg-[#120f18] p-2 text-[#d4a054] transition-colors hover:border-[#d4a054] hover:bg-[#1d1826] hover:text-[#fff6e5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#d4a054]"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -238,7 +260,7 @@ export function HistoricalSourcesDrawer({
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
-                      className={`rounded-full border px-3 py-1.5 text-xs font-medium tracking-wide transition-all ${
+                      className={`min-h-[44px] rounded-full border px-3.5 py-2 text-xs font-medium tracking-wide transition-all ${
                         isSelected
                           ? "border-[#d4a054] bg-[#d4a054]/18 text-[#fff5e4] shadow-[0_0_16px_rgba(212,160,84,0.2)]"
                           : "border-white/10 bg-[#110e16] text-[#a99e8c] hover:border-[#d4a054]/45 hover:text-[#ede5d5]"
@@ -476,8 +498,18 @@ export function HistoricalSourcesDrawer({
                       href={item.href}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() => {
+                        if (item.href.includes("youtube.com")) {
+                          trackOutboundYouTubeClick(
+                            item.href.includes("sAvimujndDU") ? "sAvimujndDU" : "channel",
+                            "drawer"
+                          );
+                        } else {
+                          trackEcoCrossNav(item.id, "drawer");
+                        }
+                      }}
                       data-archival-card
-                      className="group flex flex-col justify-between rounded-xl border border-[#d4a054]/20 bg-[#100e15] p-3.5 transition-all hover:border-[#d4a054]/65 hover:bg-[#171320]"
+                      className="group flex min-h-[48px] flex-col justify-between rounded-xl border border-[#d4a054]/20 bg-[#100e15] p-3.5 transition-all hover:border-[#d4a054]/65 hover:bg-[#171320]"
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import * as THREE from "three";
 import { useFrame } from "@react-three/fiber";
 import type {
@@ -14,12 +14,21 @@ import {
   mergeStaticGeometries,
 } from "./proceduralMaterials";
 
+const _m4 = new THREE.Matrix4();
+const _pos = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _scl = new THREE.Vector3();
+const _col = new THREE.Color();
+
 export interface FortressAndCampProps {
   mission: SiegeMission;
   config: TrebuchetConfig;
   activeResult: ShotSimulationResult | null;
   playbackTimeS: number;
+  playbackTimeRef?: RefObject<number>;
   isFiring: boolean;
+  isSoftware?: boolean;
 }
 
 interface DestructibleBlock {
@@ -69,7 +78,9 @@ export function FortressAndCamp({
   config,
   activeResult,
   playbackTimeS,
+  playbackTimeRef,
   isFiring,
+  isSoftware = false,
 }: FortressAndCampProps) {
   const mats = useMemo(() => getProceduralMaterials(), []);
   const timberGeo = useMemo(() => createChamferedTimberGeometry(0.14), []);
@@ -296,6 +307,13 @@ export function FortressAndCamp({
   const steamGroupRef = useRef<THREE.Group>(null);
   const bannerFlagRef = useRef<THREE.Mesh>(null);
   const campFlagRef = useRef<THREE.Mesh>(null);
+  const elapsedClockRef = useRef(0);
+  const matrixSyncStateRef = useRef<{
+    groupX: number;
+    groupZ: number;
+    resultRef: ShotSimulationResult | null;
+    mode: "idle" | "active" | "settled";
+  } | null>(null);
 
   const PARTICLE_COUNT = 96;
 
@@ -377,8 +395,10 @@ export function FortressAndCamp({
   }, [activeResult, bricks, timbers, castleLayout.groupX, castleLayout.groupZ, config.projectileId]);
 
   // Aktualizacja rozprysku cegieł, belek, chmury pyłu wapiennego i komediowego trafienia w kocioł z grochówką!
-  useFrame((state) => {
-    const tClock = state.clock.elapsedTime;
+  useFrame((_state, delta) => {
+    elapsedClockRef.current += Math.min(0.05, delta);
+    const tClock = elapsedClockRef.current;
+    const currentT = playbackTimeRef ? playbackTimeRef.current : playbackTimeS;
 
     // Powiewanie chorągwi i pulsowanie mosiężnego celownika strefy misji
     if (targetRingRef.current) {
@@ -405,20 +425,29 @@ export function FortressAndCamp({
 
     const hasImpacted =
       Boolean(activeResult) &&
-      (isFiring || playbackTimeS > 0) &&
-      playbackTimeS >= (activeResult?.impactTimeS ?? Infinity);
+      (isFiring || currentT > 0) &&
+      currentT >= (activeResult?.impactTimeS ?? Infinity);
     const dtImpact =
-      hasImpacted && activeResult ? Math.max(0, playbackTimeS - activeResult.impactTimeS) : 0;
+      hasImpacted && activeResult ? Math.max(0, currentT - activeResult.impactTimeS) : 0;
 
-    // Aktualizacja macierzy cegieł
+    const desiredMode: "idle" | "active" | "settled" =
+      !hasImpacted || dtImpact <= 0 ? "idle" : dtImpact <= 5.0 ? "active" : "settled";
+    const prevSync = matrixSyncStateRef.current;
     const bMesh = brickMeshRef.current;
-    if (bMesh) {
-      const m = new THREE.Matrix4();
-      const pos = new THREE.Vector3();
-      const quat = new THREE.Quaternion();
-      const euler = new THREE.Euler();
-      const scl = new THREE.Vector3();
+    const tMesh = timberMeshRef.current;
+    const pMesh = particleMeshRef.current;
 
+    const needsMatrixUpload =
+      Boolean(bMesh && tMesh && pMesh) &&
+      (desiredMode === "active" ||
+        !prevSync ||
+        prevSync.groupX !== castleLayout.groupX ||
+        prevSync.groupZ !== castleLayout.groupZ ||
+        prevSync.resultRef !== activeResult ||
+        prevSync.mode !== desiredMode);
+
+    if (needsMatrixUpload && bMesh && tMesh && pMesh) {
+      // Aktualizacja macierzy cegieł (0 zbędnych uploadów na klatkach spoczynkowych!)
       for (let i = 0; i < bricks.length; i++) {
         const b = bricks[i];
         const power = dtImpact > 0 ? impactPlan.brickHits.get(i) : undefined;
@@ -446,29 +475,20 @@ export function FortressAndCamp({
             wy = groundY + Math.min(1.6, over * 0.28) * Math.exp(-tSim * 0.9);
           }
 
-          euler.set(tSim * (r1 - 0.5) * 9, b.ry + tSim * (r2 - 0.5) * 8, tSim * (r3 - 0.5) * 10);
+          _euler.set(tSim * (r1 - 0.5) * 9, b.ry + tSim * (r2 - 0.5) * 8, tSim * (r3 - 0.5) * 10);
         } else {
-          euler.set(0, b.ry, 0);
+          _euler.set(0, b.ry, 0);
         }
 
-        pos.set(wx, wy, wz);
-        quat.setFromEuler(euler);
-        scl.set(b.sx, b.sy, b.sz);
-        m.compose(pos, quat, scl);
-        bMesh.setMatrixAt(i, m);
+        _pos.set(wx, wy, wz);
+        _quat.setFromEuler(_euler);
+        _scl.set(b.sx, b.sy, b.sz);
+        _m4.compose(_pos, _quat, _scl);
+        bMesh.setMatrixAt(i, _m4);
       }
       bMesh.instanceMatrix.needsUpdate = true;
-    }
 
-    // Aktualizacja macierzy belek hurdycji i wykusza Gdaniska
-    const tMesh = timberMeshRef.current;
-    if (tMesh) {
-      const m = new THREE.Matrix4();
-      const pos = new THREE.Vector3();
-      const quat = new THREE.Quaternion();
-      const euler = new THREE.Euler();
-      const scl = new THREE.Vector3();
-
+      // Aktualizacja macierzy belek hurdycji i wykusza Gdaniska
       for (let i = 0; i < timbers.length; i++) {
         const tb = timbers[i];
         const power = dtImpact > 0 ? impactPlan.timberHits.get(i) : undefined;
@@ -494,33 +514,24 @@ export function FortressAndCamp({
           if (wy < groundY) {
             wy = groundY + Math.min(1.2, (groundY - wy) * 0.24) * Math.exp(-tSim);
           }
-          euler.set(tSim * (r3 - 0.5) * 11, tb.ry + tSim * 5, tSim * (r1 - 0.5) * 9);
+          _euler.set(tSim * (r3 - 0.5) * 11, tb.ry + tSim * 5, tSim * (r1 - 0.5) * 9);
         } else {
-          euler.set(0, tb.ry, 0);
+          _euler.set(0, tb.ry, 0);
         }
 
-        pos.set(wx, wy, wz);
-        quat.setFromEuler(euler);
-        scl.set(tb.sx, tb.sy, tb.sz);
-        m.compose(pos, quat, scl);
-        tMesh.setMatrixAt(i, m);
+        _pos.set(wx, wy, wz);
+        _quat.setFromEuler(_euler);
+        _scl.set(tb.sx, tb.sy, tb.sz);
+        _m4.compose(_pos, _quat, _scl);
+        tMesh.setMatrixAt(i, _m4);
       }
       tMesh.instanceMatrix.needsUpdate = true;
-    }
 
-    // Chmura pyłu wapiennego / iskier smolnych / rozbryzgu wody lub grochówki!
-    const pMesh = particleMeshRef.current;
-    if (pMesh) {
-      const m = new THREE.Matrix4();
-      const pos = new THREE.Vector3();
-      const quat = new THREE.Quaternion();
-      const scl = new THREE.Vector3();
-      const col = new THREE.Color();
-
+      // Chmura pyłu wapiennego / iskier smolnych / rozbryzgu wody lub grochówki!
       if (!hasImpacted || !activeResult || dtImpact <= 0 || dtImpact > 5.0) {
-        m.makeScale(0.0001, 0.0001, 0.0001);
+        _m4.makeScale(0.0001, 0.0001, 0.0001);
         for (let i = 0; i < PARTICLE_COUNT; i++) {
-          pMesh.setMatrixAt(i, m);
+          pMesh.setMatrixAt(i, _m4);
         }
         pMesh.instanceMatrix.needsUpdate = true;
       } else {
@@ -555,28 +566,34 @@ export function FortressAndCamp({
             ? (0.22 + r1 * 0.25) * fade
             : (0.65 + dtImpact * 1.45 * (0.5 + r2 * 0.6)) * fade;
 
-          pos.set(px, py, pz);
-          quat.setFromEuler(new THREE.Euler(dtImpact * r1 * 4, dtImpact * r2 * 4, 0));
-          scl.setScalar(sizeP);
-          m.compose(pos, quat, scl);
-          pMesh.setMatrixAt(i, m);
+          _pos.set(px, py, pz);
+          _euler.set(dtImpact * r1 * 4, dtImpact * r2 * 4, 0);
+          _quat.setFromEuler(_euler);
+          _scl.setScalar(sizeP);
+          _m4.compose(_pos, _quat, _scl);
+          pMesh.setMatrixAt(i, _m4);
 
           if (isSpark) {
-            col.setRGB(1.0, 0.45 + r3 * 0.45, 0.08);
+            _col.setRGB(1.0, 0.45 + r3 * 0.45, 0.08);
           } else if (isBackfire && i % 2 === 0) {
-            // Para i krople grochówki!
-            col.setRGB(0.88, 0.9, 0.78);
+            _col.setRGB(0.88, 0.9, 0.78);
           } else if (isMoat) {
-            col.setRGB(0.68, 0.84, 0.92);
+            _col.setRGB(0.68, 0.84, 0.92);
           } else {
-            // Jasny pył wapienny i ceglany
-            col.setRGB(0.84 - r1 * 0.14, 0.77 - r1 * 0.18, 0.68 - r1 * 0.18);
+            _col.setRGB(0.84 - r1 * 0.14, 0.77 - r1 * 0.18, 0.68 - r1 * 0.18);
           }
-          pMesh.setColorAt(i, col);
+          pMesh.setColorAt(i, _col);
         }
         pMesh.instanceMatrix.needsUpdate = true;
         if (pMesh.instanceColor) pMesh.instanceColor.needsUpdate = true;
       }
+
+      matrixSyncStateRef.current = {
+        groupX: castleLayout.groupX,
+        groupZ: castleLayout.groupZ,
+        resultRef: activeResult,
+        mode: desiredMode,
+      };
     }
 
     // Komediowa fizyka kutego kotła obozowego i namiotu przy trafieniu wstecznym (camp_backfire)!
@@ -751,7 +768,7 @@ export function FortressAndCamp({
     <group name="fortress-and-camp-environment">
       {/* === 1. RZEŹBA TERENU I FOSA Z WODĄ === */}
       <mesh geometry={terrainGeo} receiveShadow>
-        <meshStandardMaterial vertexColors roughness={0.94} metalness={0.02} />
+        <meshLambertMaterial vertexColors />
       </mesh>
 
       {/* Tafla ciemnej wody w fosie przed zamkiem krzyżackim */}
@@ -761,11 +778,7 @@ export function FortressAndCamp({
         receiveShadow
       >
         <planeGeometry args={[12.5, 136]} />
-        <meshStandardMaterial
-          color="#17303a"
-          roughness={0.14}
-          metalness={0.62}
-        />
+        <meshLambertMaterial color="#17303a" />
       </mesh>
 
       {/* === 2. MONUMENTALNY ZAMEK KRZYŻACKI Z CZERWONEJ CEGŁY (+X) === */}
@@ -796,7 +809,7 @@ export function FortressAndCamp({
 
         {/* Zespolone dachy ceramiczne, ostrołukowe białe blendy i brama (1 draw call!) */}
         <mesh geometry={castleStaticGeos.roofsAndNichesGeo} castShadow>
-          <meshStandardMaterial vertexColors roughness={0.82} />
+          <meshLambertMaterial vertexColors />
         </mesh>
 
         {/* Kuta brona w przejeździe bramnym + dach gontowy nad hurdycjami */}
@@ -808,8 +821,12 @@ export function FortressAndCamp({
         </mesh>
 
         {/* Pochodnie strażnicze na murach zamku */}
-        <pointLight position={[-2.2, 13.5, -4.5]} color="#ff7b24" intensity={6} distance={26} decay={2} />
-        <pointLight position={[-9.2, 12.2, 9.5]} color="#ff7b24" intensity={5} distance={22} decay={2} />
+        {!isSoftware && (
+          <>
+            <pointLight position={[-2.2, 13.5, -4.5]} color="#ff7b24" intensity={6} distance={26} decay={2} />
+            <pointLight position={[-9.2, 12.2, 9.5]} color="#ff7b24" intensity={5} distance={22} decay={2} />
+          </>
+        )}
       </group>
 
       {/* InstancedMesh niszczalnych cegieł zamkowych (~390 szt. — 1 draw call!) */}
@@ -836,10 +853,8 @@ export function FortressAndCamp({
         args={[dustSphereGeo, undefined, PARTICLE_COUNT]}
         frustumCulled={false}
       >
-        <meshStandardMaterial
+        <meshLambertMaterial
           color="#f4ead5"
-          roughness={0.9}
-          metalness={0.02}
           transparent
           opacity={0.82}
         />
@@ -865,7 +880,7 @@ export function FortressAndCamp({
             position={[0, 3.0, 0]}
             geometry={campStaticGeos.teutonicBannerGeo}
           >
-            <meshStandardMaterial vertexColors roughness={0.85} />
+            <meshLambertMaterial vertexColors />
           </mesh>
         </group>
       </group>
@@ -881,7 +896,7 @@ export function FortressAndCamp({
             receiveShadow
           />
           <mesh geometry={campStaticGeos.campAccentsGeo} castShadow>
-            <meshStandardMaterial vertexColors roughness={0.82} />
+            <meshLambertMaterial vertexColors />
           </mesh>
           <mesh
             geometry={campStaticGeos.campBouldersGeo}
@@ -897,11 +912,11 @@ export function FortressAndCamp({
           </mesh>
           <mesh position={[0, 4.15, 0]} castShadow>
             <coneGeometry args={[2.75, 2.25, 10]} />
-            <meshStandardMaterial color="#991b1b" roughness={0.82} />
+            <meshLambertMaterial color="#991b1b" />
           </mesh>
           <mesh ref={campFlagRef} position={[0.75, 5.65, 0]}>
             <boxGeometry args={[1.5, 0.55, 0.04]} />
-            <meshStandardMaterial color="#dc2626" emissive="#450a0a" emissiveIntensity={0.25} />
+            <meshLambertMaterial color="#dc2626" emissive="#450a0a" emissiveIntensity={0.25} />
           </mesh>
         </group>
 
@@ -912,13 +927,15 @@ export function FortressAndCamp({
             <dodecahedronGeometry args={[0.42, 0]} />
             <meshBasicMaterial color="#ff6b00" />
           </mesh>
-          <pointLight
-            position={[0, 1.1, 0]}
-            color="#ff7a18"
-            intensity={9}
-            distance={22}
-            decay={2}
-          />
+          {!isSoftware && (
+            <pointLight
+              position={[0, 1.1, 0]}
+              color="#ff7a18"
+              intensity={9}
+              distance={22}
+              decay={2}
+            />
+          )}
 
           <mesh geometry={campStaticGeos.tripodGeo} material={mats.forgedIron} castShadow />
 
@@ -927,9 +944,8 @@ export function FortressAndCamp({
             <mesh geometry={campStaticGeos.cauldronIronGeo} material={mats.forgedIron} castShadow />
             <mesh position={[0, 0.36, 0]} rotation={[-Math.PI * 0.5, 0, 0]}>
               <circleGeometry args={[0.62, 14]} />
-              <meshStandardMaterial
+              <meshLambertMaterial
                 color="#9ca644"
-                roughness={0.35}
                 emissive="#4a5319"
                 emissiveIntensity={0.35}
               />

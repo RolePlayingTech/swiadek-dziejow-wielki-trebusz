@@ -1,6 +1,6 @@
 "use client";
 
-import { VOICE_CLIPS, VOICE_MANIFEST, type VoiceClipMeta } from "@/data/voiceManifest";
+import { VOICE_MANIFEST, type VoiceClipMeta } from "@/data/voiceManifest";
 import type { ShotOutcomeKind, ShotSimulationResult, VoiceEventId, VoiceSubtitlePayload } from "@/types/trebuchet";
 
 export const MUTE_STORAGE_KEY = "swiadek_trebusz_muted" as const;
@@ -66,6 +66,7 @@ function writeStoredMute(muted: boolean): void {
 export class HostVoiceDirector {
   private getContext: () => AudioContext | null;
   private getVoiceBus: () => GainNode | null;
+  private hasUserGesture: () => boolean;
   private setSfxDucked: (ducked: boolean) => void;
   private onMuteChangedInternal?: (muted: boolean) => void;
 
@@ -93,11 +94,13 @@ export class HostVoiceDirector {
   constructor(deps: {
     getContext: () => AudioContext | null;
     getVoiceBus: () => GainNode | null;
+    hasUserGesture: () => boolean;
     setSfxDucked: (ducked: boolean) => void;
     onMuteChanged?: (muted: boolean) => void;
   }) {
     this.getContext = deps.getContext;
     this.getVoiceBus = deps.getVoiceBus;
+    this.hasUserGesture = deps.hasUserGesture;
     this.setSfxDucked = deps.setSfxDucked;
     this.onMuteChangedInternal = deps.onMuteChanged;
   }
@@ -178,25 +181,17 @@ export class HostVoiceDirector {
   }
 
   /**
-   * Asynchroniczne ładowanie i dekodowanie klipów w tle (najpierw kluczowe kwestie startowe,
-   * potem reszta z niską współbieżnością).
+   * Leniwe podgrzanie wyłącznie 3 podstawowych klipów PO pierwszym geście użytkownika
+   * (zero pobierania 887 KB plików MP3 przy wejściu na stronę; pozostałe klipy ładowane na żądanie).
    */
   public preloadInBackground(): void {
-    if (typeof window === "undefined" || this.preloadStarted) return;
+    if (typeof window === "undefined" || this.preloadStarted || !this.hasUserGesture()) return;
     this.preloadStarted = true;
 
     const ordered: VoiceClipMeta[] = [
-      VOICE_MANIFEST.intro,
       VOICE_MANIFEST.first_touch,
       VOICE_MANIFEST.prong_adjust,
       VOICE_MANIFEST.direct_hit,
-      ...VOICE_CLIPS.filter(
-        (c) =>
-          c.event !== "intro" &&
-          c.event !== "first_touch" &&
-          c.event !== "prong_adjust" &&
-          c.event !== "direct_hit"
-      ),
     ];
 
     let index = 0;
@@ -218,8 +213,6 @@ export class HostVoiceDirector {
       }
     };
 
-    // Dwa lekkie strumienie w tle bez blokowania głównego wątku
-    void worker();
     void worker();
   }
 
@@ -372,7 +365,6 @@ export class HostVoiceDirector {
     // Zaakceptowano kwestię do emisji!
     this.lastPlayedAtByEvent.set(event, nowMs);
     this.lastTriggeredClip = clip;
-    this.preloadInBackground();
 
     const myGen = ++this.playGeneration;
     this.clearSubtitleTimers();
@@ -384,13 +376,14 @@ export class HostVoiceDirector {
       expiresAtMs: nowMs + clip.durationMs,
     };
 
-    // Jeśli wyciszone — emitujemy pełne napisy PL bez odtwarzania audio
-    if (this.muted) {
+    // Jeśli wyciszone albo przed pierwszym gestem użytkownika — emitujemy pełne napisy PL bez tworzenia AudioContext ani pobierania MP3!
+    if (this.muted || !this.hasUserGesture()) {
       this.setSfxDucked(false);
       this.emitSubtitleOnlyWindow(clip, myGen);
       return true;
     }
 
+    this.preloadInBackground();
     void this.playClipBufferAsync(clip, myGen);
     return true;
   }
@@ -563,6 +556,7 @@ export class TrebuchetSoundEngine {
   private saturationCurve: Float32Array<ArrayBuffer> | null = null;
 
   private gestureUnlockBound = false;
+  private userGestureReceived = false;
   private isSfxCurrentlyDucked = false;
 
   private lastWinchTickMs = 0;
@@ -577,6 +571,7 @@ export class TrebuchetSoundEngine {
     this.voice = new HostVoiceDirector({
       getContext: () => this.ctx,
       getVoiceBus: () => this.voiceBusGain,
+      hasUserGesture: () => this.userGestureReceived,
       setSfxDucked: (ducked) => this.applySfxDucking(ducked),
       onMuteChanged: (muted) => this.applyMasterMute(muted),
     });
@@ -591,6 +586,7 @@ export class TrebuchetSoundEngine {
     this.gestureUnlockBound = true;
 
     const unlock = (): void => {
+      this.userGestureReceived = true;
       const ctx = this.ensureContext();
       if (ctx && ctx.state === "suspended") {
         ctx.resume().catch(() => {});
@@ -610,6 +606,7 @@ export class TrebuchetSoundEngine {
 
   public init(): void {
     if (typeof window === "undefined") return;
+    this.userGestureReceived = true;
     this.bindFirstGestureUnlock();
     const ctx = this.ensureContext();
     if (ctx && ctx.state === "suspended") {
@@ -735,7 +732,7 @@ export class TrebuchetSoundEngine {
   }
 
   private getReadySfxTarget(): { ctx: AudioContext; out: AudioNode } | null {
-    if (this.voice.isMuted()) return null;
+    if (this.voice.isMuted() || !this.userGestureReceived) return null;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxDuckGain || ctx.state === "closed") return null;
     if (ctx.state === "suspended") {
@@ -779,7 +776,9 @@ export class TrebuchetSoundEngine {
   }
 
   public triggerVoice(event: VoiceEventId, options?: TriggerVoiceOptions): boolean {
-    this.ensureContext();
+    if (this.userGestureReceived) {
+      this.ensureContext();
+    }
     return this.voice.trigger(event, options);
   }
 

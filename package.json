@@ -8,7 +8,8 @@
     "start": "next start -p 3007",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "check:secrets": "node scripts/check-secrets.mjs",
+    "test": "node scripts/check-secrets.mjs && node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.7",
