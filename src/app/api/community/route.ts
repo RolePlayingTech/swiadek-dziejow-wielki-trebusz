@@ -8,7 +8,11 @@ import {
   type CommunityGetResponse,
   type CommunityPostResponse,
 } from "@/lib/communitySchema";
-import { getCommunityStats, recordCommunityRun } from "@/lib/communityStore";
+import {
+  getCommunityStats,
+  isCommunityStoreUnavailableError,
+  recordCommunityRun,
+} from "@/lib/communityStore";
 import { checkCommunityRateLimit } from "@/lib/rateLimiter";
 
 export const runtime = "nodejs";
@@ -172,7 +176,31 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   // 4. Atomowy zapis z fsync + obliczenie interpolowanego percentyla + podpis HMAC tokenu wyzwania
   const submission = validation.data;
-  const { snapshot, percentile, deduplicated } = await recordCommunityRun(submission);
+  let recorded: Awaited<ReturnType<typeof recordCommunityRun>>;
+
+  try {
+    recorded = await recordCommunityRun(submission);
+  } catch (err) {
+    if (isCommunityStoreUnavailableError(err)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: err.message,
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+    console.error("[api/community] Nieoczekiwany błąd podczas zapisu wyniku:", err);
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Księga wyników społeczności jest tymczasowo niedostępna.",
+      },
+      { status: 503, headers: NO_STORE_HEADERS }
+    );
+  }
+
+  const { snapshot, percentile, deduplicated } = recorded;
 
   const challengeToken = signChallengePayload({
     v: 1,

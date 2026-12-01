@@ -185,7 +185,7 @@ export const SWIADEK_ECOSYSTEM_LINKS: EcosystemProjectLink[] = [
     id: "historia-technologii",
     titlePl: "Historia Technologii",
     subtitlePl: "Jak maszyny, metalurgia, proch i inżynieria zmieniały losy cywilizacji",
-    href: `${SITE_ORIGIN}/historia-technologii/`,
+    href: `${SITE_ORIGIN}/historia-technologii`,
     tagPl: "Inżynieria",
   },
   {
@@ -203,10 +203,24 @@ export const SWIADEK_ECOSYSTEM_LINKS: EcosystemProjectLink[] = [
     tagPl: "Gra historyczna",
   },
   {
+    id: "warsztat-historyczny",
+    titlePl: "Warsztat Historyczny",
+    subtitlePl: "Narzędzia badawcze, krytyka źródeł z epoki i kulisy rzemiosła historyka",
+    href: `${SITE_ORIGIN}/warsztat-historyczny`,
+    tagPl: "Warsztat",
+  },
+  {
     id: "artykuly-historyczne",
     titlePl: "Artykuły Historyczne",
     subtitlePl: "Pogłębione eseje źródłowe, analizy kronik i obalanie mitów popkultury",
     href: `${SITE_ORIGIN}/artykuly-historyczne`,
     tagPl: "Czytelnia",
+  },
+  {
+    id: "youtube-swiadek-dziejow",
+    titlePl: "Świadek Dziejów na YouTube",
+    subtitlePl: "Oficjalny kanał filmowy — dokumentalne śledztwa, bitwy i tajemnice przeszłości",
+    href: "https://www.youtube.com/@swiadek_dziejow",
+    tagPl: "Kanał YouTube",
   },
 ];

@@ -122,14 +122,34 @@ body {
   }
 }
 
-/* Tactile brass range slider thumb (40px touch hit area) */
+/* Tactile brass range slider (32px+ touch hit area with centered 8px track) */
 input[type="range"].brass-slider {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
+  min-height: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: none;
+}
+
+input[type="range"].brass-slider:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+input[type="range"].brass-slider::-webkit-slider-runnable-track {
   height: 8px;
   border-radius: 9999px;
   background: rgba(243, 237, 226, 0.14);
-  touch-action: none;
+}
+
+input[type="range"].brass-slider::-moz-range-track {
+  height: 8px;
+  border-radius: 9999px;
+  background: rgba(243, 237, 226, 0.14);
 }
 
 input[type="range"].brass-slider::-webkit-slider-thumb {
@@ -137,6 +157,7 @@ input[type="range"].brass-slider::-webkit-slider-thumb {
   appearance: none;
   height: 26px;
   width: 26px;
+  margin-top: -9px;
   border-radius: 9999px;
   background: radial-gradient(circle at 35% 35%, #fff5d6, #d4a054 68%, #7d5219);
   border: 2px solid #08070a;

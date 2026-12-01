@@ -24,12 +24,20 @@ const KEYFRAME_STRIDE = 4;
 /** Maksymalny czas symulacji pojedynczego strzału [s] */
 const MAX_SIM_TIME_S = 22.0;
 
+export interface TrebuchetDimensions {
+  longArmM: number;
+  shortArmM: number;
+  axleHeightM: number;
+  hangerLengthM: number;
+  beamMassKg: number;
+}
+
 /**
  * Wymiary geometryczne i masowe wielkiej blidy (trebusza przeciwwagowego)
  * zrekonstruowane na podstawie traktatu Konrada Kyesera „Bellifortis” (ok. 1405,
  * Cod. Ms. Philos. 63, Getynga): przełożenie ramion 5 : 1 (13.25 m : 2.65 m).
  */
-export const TREBUCHET_DIMENSIONS = {
+export const TREBUCHET_DIMENSIONS: Readonly<TrebuchetDimensions> = {
   longArmM: 13.25,
   shortArmM: 2.65,
   axleHeightM: 11.4,
@@ -235,6 +243,7 @@ export function getCastleCollisionBoxes(
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
 }
 
@@ -370,15 +379,34 @@ function intersectSegmentWithBox(
  */
 export function simulateTrebuchetShot(
   rawConfig: TrebuchetConfig,
-  mission?: SiegeMission
+  mission?: SiegeMission,
+  dimensionsOverride?: Partial<TrebuchetDimensions>
 ): ShotSimulationResult {
-  const {
-    longArmM: Ll,
-    shortArmM: Ls,
-    axleHeightM: Ha,
-    hangerLengthM: Lh,
-    beamMassKg: mb,
-  } = TREBUCHET_DIMENSIONS;
+  const Ll = clamp(
+    dimensionsOverride?.longArmM ?? TREBUCHET_DIMENSIONS.longArmM,
+    5.0,
+    24.0
+  );
+  const Ls = clamp(
+    dimensionsOverride?.shortArmM ?? TREBUCHET_DIMENSIONS.shortArmM,
+    1.0,
+    8.0
+  );
+  const Ha = clamp(
+    dimensionsOverride?.axleHeightM ?? TREBUCHET_DIMENSIONS.axleHeightM,
+    6.0,
+    22.0
+  );
+  const Lh = clamp(
+    dimensionsOverride?.hangerLengthM ?? TREBUCHET_DIMENSIONS.hangerLengthM,
+    0.8,
+    6.0
+  );
+  const mb = clamp(
+    dimensionsOverride?.beamMassKg ?? TREBUCHET_DIMENSIONS.beamMassKg,
+    300,
+    6000
+  );
 
   // Bezpieczna normalizacja wejścia w granicach fizycznych maszyny
   const M = clamp(rawConfig.counterweightMassKg, 3000, 16000);

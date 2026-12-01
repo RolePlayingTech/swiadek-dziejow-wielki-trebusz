@@ -1389,7 +1389,7 @@ export default function WielkiTrebuszExperience({
                     onChange={(e) =>
                       handleChangeSlingLength(Number(e.target.value))
                     }
-                    className="brass-slider mt-1 w-full"
+                    className="brass-slider min-h-[32px] w-full"
                   />
                 </div>
 
@@ -1447,7 +1447,7 @@ export default function WielkiTrebuszExperience({
                       value={sandboxDistanceM}
                       aria-label="Dystans zamku w metrach"
                       onChange={(e) => setSandboxDistanceM(Number(e.target.value))}
-                      className="brass-slider mt-1 w-full"
+                      className="brass-slider min-h-[32px] w-full"
                     />
                   </div>
                   <div>
@@ -1468,7 +1468,7 @@ export default function WielkiTrebuszExperience({
                       value={sandboxWindMs}
                       aria-label="Prędkość wiatru"
                       onChange={(e) => setSandboxWindMs(Number(e.target.value))}
-                      className="brass-slider mt-1 w-full"
+                      className="brass-slider min-h-[32px] w-full"
                     />
                   </div>
                   <div>
@@ -1621,7 +1621,7 @@ export default function WielkiTrebuszExperience({
                   disabled={isFiring}
                   value={config.prongAngleDeg}
                   onChange={(e) => handleChangeProngAngle(Number(e.target.value))}
-                  className="brass-slider mt-1 w-full"
+                  className="brass-slider min-h-[32px] w-full"
                 />
                 <div className={`truncate text-[9.5px] ${prongZone.colorClass}`}>
                   {prongZone.text}
@@ -1657,7 +1657,7 @@ export default function WielkiTrebuszExperience({
                   onChange={(e) =>
                     handleChangeCounterweight(Number(e.target.value))
                   }
-                  className="brass-slider mt-1 w-full"
+                  className="brass-slider min-h-[32px] w-full"
                 />
                 <div className="truncate text-[9.5px] text-[#9e9383]">
                   {PROJECTILES[config.projectileId].shortNamePl} • przełożenie 5,0:1
@@ -1668,7 +1668,7 @@ export default function WielkiTrebuszExperience({
             {/* Rząd wyboru amunicji + akcje główne (4 pociski zawsze w pełnej widoczności!) */}
             <div className="mt-1.5 flex flex-col gap-1.5 sm:mt-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
               <div
-                className="grid grid-cols-4 gap-1 sm:flex sm:items-center sm:gap-1.5"
+                className="flex w-full items-center gap-1 sm:w-auto sm:gap-1.5"
                 role="radiogroup"
                 aria-label="Wybór pocisku"
               >
@@ -1686,7 +1686,7 @@ export default function WielkiTrebuszExperience({
                       disabled={isFiring}
                       onClick={() => handleSelectProjectile(p.id)}
                       title={p.descriptionPl}
-                      className={`flex min-h-[32px] items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10.5px] font-semibold transition sm:min-h-[36px] sm:px-2.5 sm:text-xs ${
+                      className={`flex min-h-[34px] flex-auto items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10.5px] leading-tight font-semibold whitespace-nowrap transition sm:min-h-[36px] sm:flex-initial sm:px-2.5 sm:text-xs ${
                         selected
                           ? "border-[#f0c878] bg-[#d4a054]/22 text-[#f0c878]"
                           : "border-white/10 bg-[#161310] text-[#c2b7a6] hover:text-[#f3ede2]"
@@ -1700,7 +1700,7 @@ export default function WielkiTrebuszExperience({
                           aria-hidden="true"
                         />
                       )}
-                      <span className="truncate">{compactLabel}</span>
+                      <span className="whitespace-nowrap">{compactLabel}</span>
                     </button>
                   );
                 })}
