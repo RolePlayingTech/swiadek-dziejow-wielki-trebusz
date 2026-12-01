@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Playfair_Display, Space_Grotesk, JetBrains_Mono } from "next/font/google";
+import Script from "next/script";
 import { CANONICAL_URL, SITE_ORIGIN, BASE_PATH } from "@/lib/config";
 import "./globals.css";
 
@@ -67,6 +68,58 @@ export const metadata: Metadata = {
   },
 };
 
+const swiadekOrganization = {
+  "@type": "Organization",
+  name: "Świadek Dziejów",
+  url: `${SITE_ORIGIN}/`,
+  sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
+};
+
+const swiadekWebSite = {
+  "@type": "WebSite",
+  name: "Świadek Dziejów",
+  url: `${SITE_ORIGIN}/`,
+};
+
+const structuredData = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "VideoGame",
+      "@id": `${CANONICAL_URL}#videogame`,
+      name: "Wielki Trebusz: Tajemnica Palca Spustowego (3D)",
+      description:
+        "Interaktywny eksponat i minigra 3D Świadka Dziejów. Naciągnij 16-metrową średniowieczną blidę, wygnij żelazny palec spustowy, odkryj fizykę potrójnego wahadła Lagrange’a i skrusz ceglany mur zamku Zakonu.",
+      url: CANONICAL_URL,
+      inLanguage: "pl-PL",
+      image: `${SITE_ORIGIN}${BASE_PATH}/api/og`,
+      genre: ["Symulacja historyczna", "Gra edukacyjna", "Fizyka 3D"],
+      gamePlatform: ["Web Browser"],
+      applicationCategory: "Game",
+      operatingSystem: "Any",
+      author: swiadekOrganization,
+      publisher: swiadekOrganization,
+      sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
+      isPartOf: swiadekWebSite,
+    },
+    {
+      "@type": "LearningResource",
+      "@id": `${CANONICAL_URL}#learningresource`,
+      name: "Wielki Trebusz: Mechanika Potrójnego Wahadła Lagrange’a i Sztuka Oblężnicza XIV/XV w.",
+      description:
+        "Interaktywna rekonstrukcja średniowiecznej blidy przeciwwagowej na podstawie traktatu Bellifortis Konrada Kyesera (ok. 1405), kroniki Wiganda z Marburga (Kowno 1362) oraz całkowania RK4 równań Eulera-Lagrange’a.",
+      url: CANONICAL_URL,
+      inLanguage: "pl-PL",
+      learningResourceType: "Interactive Simulation",
+      educationalUse: ["Simulation", "Self Study"],
+      author: swiadekOrganization,
+      publisher: swiadekOrganization,
+      sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
+      isPartOf: swiadekWebSite,
+    },
+  ],
+};
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -76,12 +129,20 @@ export default function RootLayout({
     <html lang="pl" className="dark">
       <head>
         <link rel="preload" as="image" href={`${BASE_PATH}/swiadek-portrait.jpg`} />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
+        />
       </head>
       <body
         className={`${playfair.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} antialiased bg-[#08070a] text-[#f3ede2] selection:bg-[#d4a054]/30 selection:text-[#f0c878]`}
       >
         <div className="film-grain" aria-hidden="true" />
         {children}
+        <Script
+          src="https://app.mumro.io/api/website-analytics/script.js?p=wa_DRu7oiXMoXiW117JsnANN4fb"
+          strategy="afterInteractive"
+        />
       </body>
     </html>
   );

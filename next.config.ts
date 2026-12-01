@@ -2,12 +2,12 @@ import type { NextConfig } from "next";
 
 const ContentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://app.mumro.io",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https://swiadek-dziejow.pl",
+  "img-src 'self' data: blob: https://swiadek-dziejow.pl https://app.mumro.io",
   "media-src 'self' blob: data:",
   "font-src 'self' data:",
-  "connect-src 'self' blob: data:",
+  "connect-src 'self' blob: data: https://app.mumro.io",
   "worker-src 'self' blob:",
   "frame-ancestors 'self'",
   "base-uri 'self'",

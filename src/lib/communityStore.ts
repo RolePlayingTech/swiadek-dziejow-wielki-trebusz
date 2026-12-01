@@ -23,6 +23,46 @@ export interface PersistedCommunityData {
   updatedAtIso: string;
 }
 
+export type CommunityStoreFailureCode =
+  | "CORRUPT_JSON"
+  | "INVALID_SCHEMA"
+  | "IO_READ_FAILED"
+  | "IO_WRITE_FAILED";
+
+export class CommunityStoreUnavailableError extends Error {
+  public readonly code: CommunityStoreFailureCode;
+  public readonly errnoCode?: string;
+
+  constructor(
+    message: string,
+    options?: {
+      code?: CommunityStoreFailureCode;
+      errnoCode?: string;
+      cause?: unknown;
+    }
+  ) {
+    super(
+      message,
+      options?.cause !== undefined ? { cause: options.cause } : undefined
+    );
+    this.name = "CommunityStoreUnavailableError";
+    this.code = options?.code ?? "IO_READ_FAILED";
+    this.errnoCode = options?.errnoCode;
+    Object.setPrototypeOf(this, CommunityStoreUnavailableError.prototype);
+  }
+}
+
+export function isCommunityStoreUnavailableError(
+  err: unknown
+): err is CommunityStoreUnavailableError {
+  return (
+    err instanceof CommunityStoreUnavailableError ||
+    (typeof err === "object" &&
+      err !== null &&
+      (err as { name?: unknown }).name === "CommunityStoreUnavailableError")
+  );
+}
+
 /**
  * Uczciwy, zerowy stan początkowy księgi społeczności na świeżej instancji produkcyjnej
  * (zero sztucznie pre-seedowanych gier).
@@ -44,6 +84,7 @@ function createEmptyInitialData(): PersistedCommunityData {
 interface CommunityStoreSingleton {
   data: PersistedCommunityData | null;
   loadedPath: string | null;
+  lastCorruptBackupPath: string | null;
   writeQueue: Promise<void>;
 }
 
@@ -56,6 +97,7 @@ function getSingleton(): CommunityStoreSingleton {
     globalForCommunityStore.__trebuszCommunityStore = {
       data: null,
       loadedPath: null,
+      lastCorruptBackupPath: null,
       writeQueue: Promise.resolve(),
     };
   }
@@ -157,6 +199,12 @@ function isValidPersistedData(raw: unknown): raw is PersistedCommunityData {
     return false;
   }
   if (!Array.isArray(obj.recentRunIds)) return false;
+  for (const id of obj.recentRunIds) {
+    if (typeof id !== "string") return false;
+  }
+  if (typeof obj.updatedAtIso !== "string" || obj.updatedAtIso.length === 0) {
+    return false;
+  }
   return true;
 }
 
@@ -205,6 +253,27 @@ async function atomicWriteJsonWithFsync(
   }
 }
 
+async function maybeCopyCorruptDiagnosticBackup(
+  targetPath: string,
+  singleton: CommunityStoreSingleton
+): Promise<void> {
+  if (singleton.lastCorruptBackupPath === targetPath) {
+    return;
+  }
+  try {
+    await fs.copyFile(targetPath, `${targetPath}.corrupt.${Date.now()}.bak`);
+    singleton.lastCorruptBackupPath = targetPath;
+  } catch {
+    // Kopia diagnostyczna przez copyFile jest opcjonalna; oryginał pozostaje nienaruszony.
+  }
+}
+
+/**
+ * Wczytuje stan księgi z dysku w trybie fail-closed:
+ * - Inicjalizuje pusty stan `fresh` WYŁĄCZNIE dla potwierdzonego `err.code === "ENOENT"`.
+ * - Dla uszkodzonego JSON (`SyntaxError`), błędu schematu lub błędów I/O (`EACCES`, `EPERM`, `EIO`, `EISDIR`, ...)
+ *   NIGDY nie nadpisuje oryginalnego pliku na dysku i NIGDY nie zapisuje `fresh` do `singleton.data`.
+ */
 async function ensureStoreLoaded(): Promise<PersistedCommunityData> {
   const singleton = getSingleton();
   const targetPath = resolveCommunityFilePath();
@@ -213,41 +282,80 @@ async function ensureStoreLoaded(): Promise<PersistedCommunityData> {
     return singleton.data;
   }
 
+  singleton.data = null;
+  singleton.loadedPath = null;
+
+  let rawText: string;
   try {
-    const rawText = await fs.readFile(targetPath, "utf-8");
-    const parsed: unknown = JSON.parse(rawText);
-    if (isValidPersistedData(parsed)) {
-      singleton.data = {
-        ...parsed,
-        buckets: [...parsed.buckets],
-        recentRunIds: parsed.recentRunIds
-          .filter((id): id is string => typeof id === "string")
-          .slice(-MAX_RECENT_RUN_IDS),
-      };
+    rawText = await fs.readFile(targetPath, "utf-8");
+  } catch (readErr) {
+    const errnoCode = (readErr as NodeJS.ErrnoException)?.code;
+    if (errnoCode === "ENOENT") {
+      const fresh = createEmptyInitialData();
+      try {
+        await atomicWriteJsonWithFsync(targetPath, fresh);
+      } catch (initWriteErr) {
+        const writeErrno = (initWriteErr as NodeJS.ErrnoException)?.code;
+        console.error(
+          "[communityStore] Błąd I/O podczas inicjalizacji nowego pliku księgi społeczności (ENOENT) — zapis zablokowany:",
+          { path: targetPath, errnoCode: writeErrno, error: initWriteErr }
+        );
+        throw new CommunityStoreUnavailableError(
+          "Księga wyników społeczności jest tymczasowo niedostępna (błąd inicjalizacji magazynu).",
+          { code: "IO_WRITE_FAILED", errnoCode: writeErrno, cause: initWriteErr }
+        );
+      }
+      singleton.data = fresh;
       singleton.loadedPath = targetPath;
-      return singleton.data;
+      return fresh;
     }
-    // Plik istnieje, ale nie przechodzi walidacji schematu — zachowaj kopię zapasową .corrupt.bak
-    await fs.copyFile(targetPath, `${targetPath}.corrupt.${Date.now()}.bak`).catch(() => {});
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code !== "ENOENT") {
-      // W razie uszkodzenia pliku JSON na dysku zachowaj kopię zapasową przed reinicjalizacją
-      await fs.copyFile(targetPath, `${targetPath}.corrupt.${Date.now()}.bak`).catch(() => {});
-    }
+
+    console.error(
+      "[communityStore] Błąd I/O odczytu pliku księgi społeczności — odmowa nadpisania oryginału (fail-closed):",
+      { path: targetPath, errnoCode, error: readErr }
+    );
+    throw new CommunityStoreUnavailableError(
+      "Księga wyników społeczności jest tymczasowo niedostępna (błąd dostępu do pliku danych).",
+      { code: "IO_READ_FAILED", errnoCode, cause: readErr }
+    );
   }
 
-  const fresh = createEmptyInitialData();
-  singleton.data = fresh;
-  singleton.loadedPath = targetPath;
-
+  let parsed: unknown;
   try {
-    await atomicWriteJsonWithFsync(targetPath, fresh);
-  } catch {
-    // Nawet na systemie plików tylko-do-odczytu stan w RAM nadal działa bezbłędnie
+    parsed = JSON.parse(rawText);
+  } catch (parseErr) {
+    console.error(
+      "[communityStore] Uszkodzony plik JSON księgi społeczności — odmowa nadpisania oryginału (fail-closed):",
+      { path: targetPath, error: parseErr }
+    );
+    await maybeCopyCorruptDiagnosticBackup(targetPath, singleton);
+    throw new CommunityStoreUnavailableError(
+      "Księga wyników społeczności jest tymczasowo niedostępna (uszkodzony plik danych).",
+      { code: "CORRUPT_JSON", cause: parseErr }
+    );
   }
 
-  return fresh;
+  if (!isValidPersistedData(parsed)) {
+    console.error(
+      "[communityStore] Plik księgi społeczności nie przechodzi walidacji schematu — odmowa nadpisania oryginału (fail-closed):",
+      { path: targetPath }
+    );
+    await maybeCopyCorruptDiagnosticBackup(targetPath, singleton);
+    throw new CommunityStoreUnavailableError(
+      "Księga wyników społeczności jest tymczasowo niedostępna (błąd schematu danych).",
+      { code: "INVALID_SCHEMA" }
+    );
+  }
+
+  singleton.data = {
+    ...parsed,
+    buckets: [...parsed.buckets],
+    recentRunIds: parsed.recentRunIds
+      .filter((id): id is string => typeof id === "string")
+      .slice(-MAX_RECENT_RUN_IDS),
+  };
+  singleton.loadedPath = targetPath;
+  return singleton.data;
 }
 
 function toSnapshot(data: PersistedCommunityData): CommunityStatsSnapshot {
@@ -269,12 +377,42 @@ function toSnapshot(data: PersistedCommunityData): CommunityStatsSnapshot {
 /**
  * Zwraca bieżące statystyki społeczności z kesza w RAM (z leniwym wczytaniem z dysku)
  * oraz opcjonalnie obliczony interpolowany percentyl dla wyniku `score`.
+ * W razie uszkodzenia pliku lub błędu I/O zapewnia bezpieczną degradację odczytu
+ * bez modyfikowania pliku na dysku i bez odblokowania zapisu przy kolejnym `POST`.
  */
 export async function getCommunityStats(score?: number | null): Promise<{
   snapshot: CommunityStatsSnapshot;
   percentile: number | null;
 }> {
-  const data = await ensureStoreLoaded();
+  const singleton = getSingleton();
+  const targetPath = resolveCommunityFilePath();
+
+  let data: PersistedCommunityData;
+  if (singleton.data && singleton.loadedPath === targetPath) {
+    data = singleton.data;
+  } else {
+    try {
+      let loaded!: PersistedCommunityData;
+      const loadTask = singleton.writeQueue.then(async () => {
+        loaded = await ensureStoreLoaded();
+      });
+      singleton.writeQueue = loadTask.catch(() => {});
+      await loadTask;
+      data = loaded;
+    } catch (err) {
+      if (isCommunityStoreUnavailableError(err)) {
+        const degradedEmpty = createEmptyInitialData();
+        const snapshot = toSnapshot(degradedEmpty);
+        const percentile =
+          typeof score === "number" && Number.isFinite(score)
+            ? computeInterpolatedPercentile(degradedEmpty.buckets, score)
+            : null;
+        return { snapshot, percentile };
+      }
+      throw err;
+    }
+  }
+
   const snapshot = toSnapshot(data);
   const percentile =
     typeof score === "number" && Number.isFinite(score)
@@ -287,6 +425,7 @@ export async function getCommunityStats(score?: number | null): Promise<{
 /**
  * Rejestruje nową ukończoną sesję w sposób zserializowany (mutex Promise),
  * aktualizując kesz w RAM i zapisując plik atomowo z `fsync`.
+ * Rzuca `CommunityStoreUnavailableError`, gdy plik księgi jest uszkodzony lub niedostępny do zapisu.
  */
 export async function recordCommunityRun(
   submission: CommunitySubmissionPayload
@@ -337,7 +476,19 @@ export async function recordCommunityRun(
       updatedAtIso: new Date().toISOString(),
     };
 
-    await atomicWriteJsonWithFsync(targetPath, updated);
+    try {
+      await atomicWriteJsonWithFsync(targetPath, updated);
+    } catch (writeErr) {
+      const errnoCode = (writeErr as NodeJS.ErrnoException)?.code;
+      console.error(
+        "[communityStore] Błąd I/O atomowego zapisu pliku księgi społeczności:",
+        { path: targetPath, errnoCode, error: writeErr }
+      );
+      throw new CommunityStoreUnavailableError(
+        "Księga wyników społeczności jest tymczasowo niedostępna (błąd zapisu pliku danych).",
+        { code: "IO_WRITE_FAILED", errnoCode, cause: writeErr }
+      );
+    }
 
     singleton.data = updated;
     singleton.loadedPath = targetPath;
@@ -361,4 +512,5 @@ export function invalidateCommunityCacheForTests(): void {
   const singleton = getSingleton();
   singleton.data = null;
   singleton.loadedPath = null;
+  singleton.lastCorruptBackupPath = null;
 }

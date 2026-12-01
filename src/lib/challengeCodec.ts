@@ -122,7 +122,7 @@ function foldForProfanityCheck(text: string): string {
     "7": "t",
   };
 
-  let lowered = text.toLowerCase();
+  const lowered = text.toLowerCase();
   let folded = "";
   for (const ch of lowered) {
     const mapped = diacriticMap[ch] ?? ch;
