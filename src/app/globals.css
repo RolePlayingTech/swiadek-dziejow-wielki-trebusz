@@ -39,14 +39,16 @@ body {
   font-family: var(--font-mono), ui-monospace, monospace;
 }
 
-/* Static archival film grain (zero GPU repaint overhead over WebGL canvas) */
+/* Static 64x64 archival film grain PNG tile (zero SVG feTurbulence filter overhead over WebGL) */
 .film-grain {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 45;
-  opacity: 0.026;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.024;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEWmpqaKiop2dnZaWlpNNigtAAAES0lEQVR42gFABL/7A1J94/SQCG4qlODuRz72uMUC7B/n4tcP8AJKDKtl0fzSMAQlAbVX0LpBmTxTGg/9dLWiA9Ew0TPN2Tl5HAO54WRVsnIA9bn7SLsdfljY1tOnFlC/AgH0XvYKWNdLaTNgLf5trOKaALZoL6klKjUe5N0c5jEDY78B6Anvc7NIvT43RMjTqmUQZAS6GN9h6oRL+mZmEyHJSMKJAiV17O1jHdEH7tNNTbL/2qIDGgu//2qaVa89NsL0rZJQwAO8joZmj77zAEADyca7+QWxAK+cCynpVeWSGLEKcK9S2C0DFEOOAdk0YQ92zyQ4lMVCHwKyEFFJX9+dDSjD+KrMw377ADhK3/vmFCoKcbyEkCHD4woBBYtg/XfxHcU5Jt4BE+diFgEQ2SHZNmZo3g0W1yJFoLf7AnYTSCA8/YAjvw8E7q367OkBG9mK9+Nt4tRjPiUgB98OqAR0y1Qn3Qed1eTRTA+R4uKSAsHWje8B1AXv/+wHrA/7fPQBuPVrGAZgGEbNwFU9hS/d2AJQDhQcAzkpLBOA1VvYktIwAm4oEgUuzRDWtgZmr3HxynEEBkhDCffcobPzLXmm7kJh2QI2ke3SjBue/f8LYU2PpPbVAg3QRwpkMf/A8GFMuk/lZ50DOWx5X+L4gcQABvHOMRTA5gPl5iMTaa46K015hyfSYwcBAb0Y/JcozqZtef8RMJe6rz0BFQ3+kzPpbf35kqvRZj36HQStAYSsAEzWGc5j6cwC/EwUAOphBaIWfnSMUwkn9Sm1RKYDAYPhqVdLtkQnshotFW6luQLI+vwuVaBIGuebjSK/Er72BDHnJ6a408oDJB3WdeKz7a8ANh3u5kbSK1P+80dlRf08DACmEVCS9wbw/7MgGifeg30wAmNcFjha8WDkxoPXZP8ruqIDqasCAUtp45+9AnAElTovDAJ/sOXSJwMVvJxn0xdkjur5A2vAmcHncToS5xWXt+H9yUwCOK2tOPEeG84cUDjtTTjyOgATwJw1mDYP+dxrWG/0GYH3BCT1dHEYRPjFBuK0so4d6x0CYBO06qk/wE3lMLvSYqr9JgBCQbTzIhY7fSOkYasetFOeAxIryLOs4oQD2G7f4TKlotAA0yH8jBlyaeIv0smKN9tkzAGM7As18u9CxAbr+G7AXIVoAB0lq+MpB3QWy3w3YrP4YFgDttAWxowEbSsYjVYH5sYOmAAgxdJEuh+HMuutj/YkPoJBAYncJNriHRpwf/12yw7Iu30BCgFPJRCBEBALapl2+cHXCgACtE4Ontf2vn4FHHjnrFq4AAC8/2vkO4c9luG5Yvlq9bsBFRe1GKv08Mq2iDA6erclXwCaHIZl9GPvHdI7J+qGhBvhAZxF8yu+3cfmCM2LtnyZX+gBb8MYZQiiVVEQUrcH/vJMVAEx7wngdPTMtRnsTi8X4cbQA+1RtRIofBKF9xfrALIg0UW+Sv7T15LSCQAAAABJRU5ErkJggg==");
+  background-repeat: repeat;
+  background-size: 64px 64px;
 }
 
 /* Engraved double brass border */
@@ -122,13 +124,13 @@ body {
   }
 }
 
-/* Tactile brass range slider (32px+ touch hit area with centered 8px track) */
+/* Tactile brass range slider (44px WCAG touch hit area with centered 8px track) */
 input[type="range"].brass-slider {
   -webkit-appearance: none;
   appearance: none;
   display: block;
-  min-height: 32px;
-  height: 32px;
+  min-height: 44px;
+  height: 44px;
   padding: 0;
   background: transparent;
   cursor: pointer;

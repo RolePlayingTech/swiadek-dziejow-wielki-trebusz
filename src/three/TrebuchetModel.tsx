@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import * as THREE from "three";
 import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import type {
@@ -245,7 +245,9 @@ export interface TrebuchetModelProps {
   config: TrebuchetConfig;
   activeResult: ShotSimulationResult | null;
   playbackTimeS: number;
+  playbackTimeRef?: RefObject<number>;
   isFiring: boolean;
+  isSoftware?: boolean;
   showVectors: boolean;
   hasInteracted: boolean;
   isProngZoom: boolean;
@@ -257,24 +259,36 @@ export interface TrebuchetModelProps {
 }
 
 const UP_VEC = new THREE.Vector3(0, 1, 0);
+const _strutStart = new THREE.Vector3();
+const _strutEnd = new THREE.Vector3();
+const _strutMid = new THREE.Vector3();
+const _strutDir = new THREE.Vector3();
+const _strutQuat = new THREE.Quaternion();
+const _strutScale = new THREE.Vector3();
+const _cylDir = new THREE.Vector3();
+const _hitWorldPt = new THREE.Vector3();
+const _projPtA = new THREE.Vector3();
+const _projPtB = new THREE.Vector3();
 
 function buildStrutMatrix(spec: StrutSpec, out: THREE.Matrix4): void {
-  const start = new THREE.Vector3(spec.ax, spec.ay, spec.az);
-  const end = new THREE.Vector3(spec.bx, spec.by, spec.bz);
-  const mid = start.clone().add(end).multiplyScalar(0.5);
-  const dir = end.clone().sub(start);
-  const len = Math.max(0.001, dir.length());
-  dir.divideScalar(len);
-  const quat = new THREE.Quaternion().setFromUnitVectors(UP_VEC, dir);
-  const scale = new THREE.Vector3(spec.wx, len, spec.wz);
-  out.compose(mid, quat, scale);
+  _strutStart.set(spec.ax, spec.ay, spec.az);
+  _strutEnd.set(spec.bx, spec.by, spec.bz);
+  _strutMid.copy(_strutStart).add(_strutEnd).multiplyScalar(0.5);
+  _strutDir.copy(_strutEnd).sub(_strutStart);
+  const len = Math.max(0.001, _strutDir.length());
+  _strutDir.divideScalar(len);
+  _strutQuat.setFromUnitVectors(UP_VEC, _strutDir);
+  _strutScale.set(spec.wx, len, spec.wz);
+  out.compose(_strutMid, _strutQuat, _strutScale);
 }
 
 export function TrebuchetModel({
   config,
   activeResult,
   playbackTimeS,
+  playbackTimeRef,
   isFiring,
+  isSoftware = false,
   showVectors,
   hasInteracted,
   isProngZoom,
@@ -625,10 +639,13 @@ export function TrebuchetModel({
     };
   }, [hoveredPart, draggingPart, isFiring]);
 
-  const setActiveDrag = (next: "prong" | "trigger" | "box" | null) => {
-    setDraggingPart(next);
-    onDragStateChange?.(next !== null);
-  };
+  const setActiveDrag = useCallback(
+    (next: "prong" | "trigger" | "box" | null) => {
+      setDraggingPart(next);
+      onDragStateChange?.(next !== null);
+    },
+    [onDragStateChange]
+  );
 
   // Referencje grup animowanych w 60 FPS przez useFrame (zero re-renderów Reacta w trakcie lotu!)
   const beamGroupRef = useRef<THREE.Group>(null);
@@ -657,6 +674,7 @@ export function TrebuchetModel({
   const loosePouchAngleRef = useRef(-Math.PI * 0.5);
   const loosePouchVelRef = useRef(0);
   const lastPoseRef = useRef<SampledTrebuchetPose | null>(null);
+  const elapsedClockRef = useRef(0);
 
   const orientCylinderBetween = (
     mesh: THREE.Mesh | null,
@@ -674,14 +692,17 @@ export function TrebuchetModel({
     const dz = bz - az;
     const len = Math.max(0.01, Math.hypot(dx, dy, dz));
     mesh.position.set((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5);
-    const dir = new THREE.Vector3(dx / len, dy / len, dz / len);
-    mesh.quaternion.setFromUnitVectors(UP_VEC, dir);
+    _cylDir.set(dx / len, dy / len, dz / len);
+    mesh.quaternion.setFromUnitVectors(UP_VEC, _cylDir);
     mesh.scale.set(thickness, len, thickness);
   };
 
-  useFrame((state, delta) => {
+  useFrame((_state, delta) => {
     const dt = Math.min(0.05, delta);
-    const pose = sampleTrebuchetPose(activeResult, playbackTimeS, config, isFiring);
+    elapsedClockRef.current += dt;
+    const tElapsed = elapsedClockRef.current;
+    const currentT = playbackTimeRef ? playbackTimeRef.current : playbackTimeS;
+    const pose = sampleTrebuchetPose(activeResult, currentT, config, isFiring);
     lastPoseRef.current = pose;
 
     // 1. Obrót głównej belki dębowej wokół osi (0, 11.4, 0)
@@ -718,7 +739,8 @@ export function TrebuchetModel({
 
     // 3. Skalowanie niewidzialnych hitMesh (>= 56 px w przestrzeni ekranu na 375x667!)
     const pxToWorldAt = (wx: number, wy: number, wz: number, minPixels: number): number => {
-      const dist = camera.position.distanceTo(new THREE.Vector3(wx, wy, wz));
+      _hitWorldPt.set(wx, wy, wz);
+      const dist = camera.position.distanceTo(_hitWorldPt);
       const vFovRad =
         camera instanceof THREE.PerspectiveCamera
           ? THREE.MathUtils.degToRad(camera.fov)
@@ -836,7 +858,7 @@ export function TrebuchetModel({
 
       if (slingRingMeshRef.current) {
         slingRingMeshRef.current.position.set(looseRingX, looseRingY, 0.05);
-        slingRingMeshRef.current.rotation.set(state.clock.elapsedTime * 5, state.clock.elapsedTime * 3, 0);
+        slingRingMeshRef.current.rotation.set(tElapsed * 5, tElapsed * 3, 0);
       }
       if (pouchMeshRef.current) {
         pouchMeshRef.current.position.set(emptyPouchX, emptyPouchY, 0);
@@ -847,8 +869,8 @@ export function TrebuchetModel({
     // Pozycja i obrót samego pocisku (kuli granitowej lub płonącej beczki smolnej!)
     if (projectileGroupRef.current) {
       projectileGroupRef.current.position.set(pose.projX, pose.projY, 0);
-      if (isFiring && playbackTimeS > 0) {
-        const spin = playbackTimeS * (pose.attachedToSling ? 3.2 : 8.5);
+      if (isFiring && currentT > 0) {
+        const spin = currentT * (pose.attachedToSling ? 3.2 : 8.5);
         projectileGroupRef.current.rotation.set(spin * 0.4, spin * 0.25, -spin);
       } else {
         projectileGroupRef.current.rotation.set(0.2, 0.4, 0.1);
@@ -869,7 +891,7 @@ export function TrebuchetModel({
           triggerHitMeshRef.current.scale.setScalar(rTrig);
         }
         if (triggerPulseGroupRef.current) {
-          const pulse = 1 + Math.sin(state.clock.elapsedTime * 4.2) * 0.075;
+          const pulse = 1 + Math.sin(tElapsed * 4.2) * 0.075;
           triggerPulseGroupRef.current.scale.setScalar(
             hoveredPart === "trigger" || draggingPart === "trigger" ? 1.15 : pulse
           );
@@ -971,13 +993,16 @@ export function TrebuchetModel({
     }
   };
 
-  const releaseCanvasPointer = (pointerId: number) => {
-    try {
-      gl.domElement.releasePointerCapture(pointerId);
-    } catch {
-      // Bezpieczny fallback
-    }
-  };
+  const releaseCanvasPointer = useCallback(
+    (pointerId: number) => {
+      try {
+        gl.domElement.releasePointerCapture(pointerId);
+      } catch {
+        // Bezpieczny fallback
+      }
+    },
+    [gl]
+  );
 
   const handleProngPointerDown = (e: ThreeEvent<PointerEvent>) => {
     if (isFiring) return;
@@ -987,12 +1012,14 @@ export function TrebuchetModel({
     const pose = lastPoseRef.current ?? sampleTrebuchetPose(activeResult, 0, config, false);
     // Projektujemy czubek belki oraz kierunek zginania palca (lokalne -Y belki) na ekran,
     // aby przeciąganie wzdłuż wizualnego wygięcia palca działało intuicyjnie z każdego kąta kamery!
-    const p0 = new THREE.Vector3(pose.tipX, pose.tipY, 0).project(camera);
-    const bendDirWorld = new THREE.Vector3(
-      pose.tipX + Math.sin(pose.thetaLongRad),
-      pose.tipY - Math.cos(pose.thetaLongRad),
-      0
-    ).project(camera);
+    const p0 = _projPtA.set(pose.tipX, pose.tipY, 0).project(camera);
+    const bendDirWorld = _projPtB
+      .set(
+        pose.tipX + Math.sin(pose.thetaLongRad),
+        pose.tipY - Math.cos(pose.thetaLongRad),
+        0
+      )
+      .project(camera);
 
     let sx = (bendDirWorld.x - p0.x) * (size.width * 0.5);
     let sy = -(bendDirWorld.y - p0.y) * (size.height * 0.5);
@@ -1120,6 +1147,8 @@ export function TrebuchetModel({
     onChangeCounterweight,
     onChangeProngAngle,
     onPullTrigger,
+    releaseCanvasPointer,
+    setActiveDrag,
   ]);
 
   const prongHighlighted = hoveredPart === "prong" || draggingPart === "prong" || isProngZoom;
@@ -1327,17 +1356,26 @@ export function TrebuchetModel({
 
           {/* Wyginający się dynamicznie kuty żelazny palec spustowy */}
           <mesh geometry={prongGeometry} castShadow>
-            <meshStandardMaterial
-              map={mats.forgedIron.map}
-              roughnessMap={mats.forgedIron.roughnessMap}
-              bumpMap={mats.forgedIron.bumpMap}
-              bumpScale={0.02}
-              color={prongHighlighted ? "#a8b3c4" : "#6b7482"}
-              metalness={0.86}
-              roughness={0.32}
-              emissive={isBackfireDanger ? "#b91c1c" : prongHighlighted ? "#d4a054" : "#4b3614"}
-              emissiveIntensity={prongHighlighted ? 0.48 : isBackfireDanger ? 0.52 : hasInteracted ? 0.16 : 0.3}
-            />
+            {isSoftware ? (
+              <meshLambertMaterial
+                map={mats.forgedIron.map}
+                color={prongHighlighted ? "#a8b3c4" : "#6b7482"}
+                emissive={isBackfireDanger ? "#b91c1c" : prongHighlighted ? "#d4a054" : "#4b3614"}
+                emissiveIntensity={prongHighlighted ? 0.48 : isBackfireDanger ? 0.52 : hasInteracted ? 0.16 : 0.3}
+              />
+            ) : (
+              <meshStandardMaterial
+                map={mats.forgedIron.map}
+                roughnessMap={"roughnessMap" in mats.forgedIron ? mats.forgedIron.roughnessMap : null}
+                bumpMap={"bumpMap" in mats.forgedIron ? mats.forgedIron.bumpMap : null}
+                bumpScale={0.02}
+                color={prongHighlighted ? "#a8b3c4" : "#6b7482"}
+                metalness={0.86}
+                roughness={0.32}
+                emissive={isBackfireDanger ? "#b91c1c" : prongHighlighted ? "#d4a054" : "#4b3614"}
+                emissiveIntensity={prongHighlighted ? 0.48 : isBackfireDanger ? 0.52 : hasInteracted ? 0.16 : 0.3}
+              />
+            )}
           </mesh>
 
           {/* Łuk kątomierza 3D (0°..80°) widoczny podczas regulacji / zbliżenia */}
@@ -1455,9 +1493,8 @@ export function TrebuchetModel({
         <group ref={triggerPulseGroupRef}>
           <mesh geometry={triggerBrassGeo} material={mats.polishedBrass} castShadow />
           <mesh geometry={triggerCrimsonCordGeo} castShadow>
-            <meshStandardMaterial
+            <meshLambertMaterial
               color="#dc2626"
-              roughness={0.55}
               emissive="#7f1d1d"
               emissiveIntensity={hoveredPart === "trigger" || draggingPart === "trigger" ? 0.75 : 0.38}
             />
@@ -1512,7 +1549,7 @@ export function TrebuchetModel({
               <dodecahedronGeometry args={[projVisualRadius * 0.94, 1]} />
               <meshBasicMaterial color="#ff7b00" transparent opacity={0.84} />
             </mesh>
-            <pointLight color="#ff6a00" intensity={8} distance={18} decay={2} />
+            {!isSoftware && <pointLight color="#ff6a00" intensity={8} distance={18} decay={2} />}
           </group>
         ) : (
           <mesh material={mats.fieldGranite} castShadow receiveShadow>

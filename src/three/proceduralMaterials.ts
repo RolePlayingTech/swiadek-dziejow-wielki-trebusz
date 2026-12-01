@@ -6,20 +6,47 @@ export interface PbrTextureBundle {
   bumpMap: THREE.Texture | null;
 }
 
+export type ProceduralSurfaceMaterial = THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+
 export interface ProceduralMaterialBank {
-  agedOak: THREE.MeshStandardMaterial;
-  tarredOak: THREE.MeshStandardMaterial;
-  forgedIron: THREE.MeshStandardMaterial;
-  polishedBrass: THREE.MeshStandardMaterial;
-  gothicBrick: THREE.MeshStandardMaterial;
-  fieldGranite: THREE.MeshStandardMaterial;
-  opusEmplectum: THREE.MeshStandardMaterial;
-  slingLeather: THREE.MeshStandardMaterial;
-  tentCanvas: THREE.MeshStandardMaterial;
+  agedOak: ProceduralSurfaceMaterial;
+  tarredOak: ProceduralSurfaceMaterial;
+  forgedIron: ProceduralSurfaceMaterial;
+  polishedBrass: ProceduralSurfaceMaterial;
+  gothicBrick: ProceduralSurfaceMaterial;
+  fieldGranite: ProceduralSurfaceMaterial;
+  opusEmplectum: ProceduralSurfaceMaterial;
+  slingLeather: ProceduralSurfaceMaterial;
+  tentCanvas: ProceduralSurfaceMaterial;
 }
 
 let cachedBank: ProceduralMaterialBank | null = null;
 let ssrFallbackBank: ProceduralMaterialBank | null = null;
+let cachedIsSoftware: boolean | null = null;
+
+export function detectIsSoftwareWebGL(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  if (cachedIsSoftware !== null) return cachedIsSoftware;
+  try {
+    const c = document.createElement("canvas");
+    const gl =
+      (c.getContext("webgl2") as WebGLRenderingContext | null) ||
+      (c.getContext("webgl") as WebGLRenderingContext | null);
+    if (!gl) {
+      cachedIsSoftware = false;
+      return false;
+    }
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = dbg
+      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "")
+      : String(gl.getParameter(gl.RENDERER) || "");
+    cachedIsSoftware = /swiftshader|llvmpipe|lavapipe|software|basic render driver/i.test(renderer);
+    return cachedIsSoftware;
+  } catch {
+    cachedIsSoftware = false;
+    return false;
+  }
+}
 
 function createSeededRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -142,8 +169,15 @@ function writeGrayPixel(data: Uint8ClampedArray, idx: number, v: number): void {
   data[idx + 3] = 255;
 }
 
+function resolveProceduralTexSize(highDetail: boolean): number {
+  if (typeof window === "undefined") return highDetail ? 128 : 96;
+  if (detectIsSoftwareWebGL()) return 48;
+  const isMobile = window.innerWidth < 768;
+  return highDetail ? (isMobile ? 96 : 128) : isMobile ? 64 : 96;
+}
+
 function buildOakTextures(tarred: boolean): PbrTextureBundle {
-  const size = 512;
+  const size = resolveProceduralTexSize(true);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -220,7 +254,7 @@ function buildOakTextures(tarred: boolean): PbrTextureBundle {
 }
 
 function buildForgedIronTextures(): PbrTextureBundle {
-  const size = 256;
+  const size = resolveProceduralTexSize(false);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -283,7 +317,7 @@ function buildForgedIronTextures(): PbrTextureBundle {
 }
 
 function buildPolishedBrassTextures(): PbrTextureBundle {
-  const size = 256;
+  const size = resolveProceduralTexSize(false);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -320,7 +354,7 @@ function buildPolishedBrassTextures(): PbrTextureBundle {
 
 function buildGothicBrickTextures(): PbrTextureBundle {
   // Czerwona cegła gotycka "palcówka" w wątku gotyckim (wozówka + główka) z zaprawą wapienną
-  const size = 512;
+  const size = resolveProceduralTexSize(true);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -409,7 +443,7 @@ function buildGothicBrickTextures(): PbrTextureBundle {
 }
 
 function buildGraniteTextures(opusEmplectum: boolean): PbrTextureBundle {
-  const size = 256;
+  const size = resolveProceduralTexSize(false);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -498,7 +532,7 @@ function buildGraniteTextures(opusEmplectum: boolean): PbrTextureBundle {
 }
 
 function buildWovenFabricTextures(leather: boolean): PbrTextureBundle {
-  const size = 256;
+  const size = resolveProceduralTexSize(false);
   const { colorCanvas, roughCanvas, bumpCanvas, colorData, roughData, bumpData, putAll } =
     makeCanvasPair(size);
   const cd = colorData.data;
@@ -591,6 +625,32 @@ export function getProceduralMaterials(): ProceduralMaterialBank {
   const emplectumTex = buildGraniteTextures(true);
   const leatherTex = buildWovenFabricTextures(true);
   const canvasTex = buildWovenFabricTextures(false);
+
+  if (detectIsSoftwareWebGL()) {
+    cachedBank = {
+      agedOak: new THREE.MeshLambertMaterial({ map: oakTex.map }),
+      tarredOak: new THREE.MeshLambertMaterial({ map: tarOakTex.map }),
+      forgedIron: new THREE.MeshLambertMaterial({ map: ironTex.map, color: "#8c96a4" }),
+      polishedBrass: new THREE.MeshLambertMaterial({
+        map: brassTex.map,
+        color: "#f0c878",
+        emissive: new THREE.Color("#7c5310"),
+        emissiveIntensity: 0.28,
+      }),
+      gothicBrick: new THREE.MeshLambertMaterial({ map: brickTex.map }),
+      fieldGranite: new THREE.MeshLambertMaterial({ map: graniteTex.map }),
+      opusEmplectum: new THREE.MeshLambertMaterial({ map: emplectumTex.map }),
+      slingLeather: new THREE.MeshLambertMaterial({
+        map: leatherTex.map,
+        side: THREE.DoubleSide,
+      }),
+      tentCanvas: new THREE.MeshLambertMaterial({
+        map: canvasTex.map,
+        side: THREE.DoubleSide,
+      }),
+    };
+    return cachedBank;
+  }
 
   cachedBank = {
     agedOak: new THREE.MeshStandardMaterial({

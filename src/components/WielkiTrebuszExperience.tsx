@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   ArrowLeft,
   ArrowRight,
   Award,
   BookOpen,
   Compass,
+  ExternalLink,
   Eye,
   FastForward,
   Flame,
@@ -29,11 +31,13 @@ import {
   assetUrl,
   CANONICAL_URL,
   SCORE_CAP,
+  SITE_ORIGIN,
   type GameModeId,
 } from "@/lib/config";
 import {
   encodeUnsignedChallenge,
   formatSeedCode,
+  parseAndVerifyChallenge,
   type ParsedChallenge,
 } from "@/lib/challengeCodec";
 import type {
@@ -54,15 +58,18 @@ import {
   simulateTrebuchetShot,
 } from "@/engine/trebuchetPhysics";
 import { soundEngine } from "@/engine/soundEngine";
-import TrebuchetCanvas, {
-  type CameraMode,
-  type CanvasCaptureFn,
+import {
+  trackEcoCrossNav,
+  trackOutboundYouTubeClick,
+  trackTrebuszComplete,
+  trackTrebuszFirstShot,
+} from "@/lib/analytics";
+import type {
+  CameraMode,
+  CanvasCaptureFn,
 } from "@/three/TrebuchetCanvas";
 import { SwiadekLiveToast } from "@/components/SwiadekLiveToast";
-import HistoricalSourcesDrawer from "@/components/HistoricalSourcesDrawer";
-import ShareCardModal, {
-  type ShareCardCommunityData,
-} from "@/components/ShareCardModal";
+import type { ShareCardCommunityData } from "@/components/ShareCardModal";
 import type {
   ProjectileTypeId,
   ShotSimulationResult,
@@ -71,13 +78,133 @@ import type {
   VoiceSubtitlePayload,
 } from "@/types/trebuchet";
 
+/**
+ * Natychmiastowa lekka makieta architektoniczna (styl traktatu Bellifortis ok. 1405)
+ * wyświetlana w <150 KB powłoce HTML zanim doładuje się osobny chunk WebGL Three.js.
+ */
+function TrebuchetBlueprintSkeleton() {
+  return (
+    <div
+      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#0b1222] via-[#211d30] to-[#14110f]"
+      aria-hidden="true"
+    >
+      <svg
+        viewBox="0 0 960 540"
+        className="h-full w-full opacity-80"
+        preserveAspectRatio="xMidYMid slice"
+      >
+        <defs>
+          <radialGradient id="bp-glow" cx="72%" cy="46%" r="48%">
+            <stop offset="0%" stopColor="#d97706" stopOpacity="0.28" />
+            <stop offset="60%" stopColor="#9e4d25" stopOpacity="0.08" />
+            <stop offset="100%" stopColor="#08070a" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <rect width="960" height="540" fill="url(#bp-glow)" />
+        {/* Horyzont i fosa */}
+        <line
+          x1="40"
+          y1="372"
+          x2="920"
+          y2="372"
+          stroke="#d4a054"
+          strokeOpacity="0.32"
+          strokeWidth="1.5"
+          strokeDasharray="6 6"
+        />
+        {/* Sylwetka blidy po lewej */}
+        <g stroke="#f0c878" strokeOpacity="0.55" fill="none" strokeWidth="3">
+          <path d="M 168 372 L 222 246 L 276 372 M 148 372 L 294 372" />
+          <line x1="184" y1="274" x2="318" y2="188" strokeWidth="4" />
+          <rect
+            x="170"
+            y="286"
+            width="28"
+            height="26"
+            rx="2"
+            fill="#d4a054"
+            fillOpacity="0.2"
+          />
+        </g>
+        {/* Parabola balistyczna */}
+        <path
+          d="M 318 188 Q 545 48 756 268"
+          fill="none"
+          stroke="#4ecdc4"
+          strokeOpacity="0.5"
+          strokeWidth="2.5"
+          strokeDasharray="8 7"
+        />
+        {/* Sylwetka gotyckiego zamku po prawej (167 m) */}
+        <path
+          d="M 712 372 L 712 276 L 742 276 L 742 224 L 760 192 L 778 224 L 778 268 L 818 268 L 818 218 L 848 218 L 848 372 Z"
+          stroke="#d4a054"
+          strokeOpacity="0.48"
+          strokeWidth="2"
+          fill="#9e3b28"
+          fillOpacity="0.16"
+        />
+        <circle
+          cx="756"
+          cy="268"
+          r="11"
+          fill="none"
+          stroke="#fbbf24"
+          strokeOpacity="0.7"
+          strokeWidth="2"
+        />
+      </svg>
+      <div className="pointer-events-none absolute rounded-full border border-[#d4a054]/35 bg-[#08070a]/80 px-3.5 py-1.5 font-mono text-[11px] tracking-wider text-[#f0c878] backdrop-blur-sm">
+        Inicjalizacja poligonu 3D…
+      </div>
+    </div>
+  );
+}
+
+const DynamicTrebuchetCanvas = dynamic(
+  () => import("@/three/TrebuchetCanvas"),
+  {
+    ssr: false,
+    loading: () => <TrebuchetBlueprintSkeleton />,
+  }
+);
+
+const DynamicHistoricalSourcesDrawer = dynamic(
+  () => import("@/components/HistoricalSourcesDrawer"),
+  { ssr: false }
+);
+
+const DynamicShareCardModal = dynamic(
+  () => import("@/components/ShareCardModal"),
+  { ssr: false }
+);
+
 interface WielkiTrebuszExperienceProps {
   initialChallenge?: ParsedChallenge | null;
 }
 
+const SESSION_STORAGE_KEY = "swiadek:trebusz:v1" as const;
 const MAX_ATTEMPTS_PER_SALVO = 2;
 const INITIAL_CAMPAIGN_MASS_KG = 5750;
 const INITIAL_SANDBOX_MASS_KG = 9000;
+
+interface PersistedTrebuszSession {
+  v: 1;
+  modeId: GameModeId;
+  seed: number;
+  salvoIndex: number;
+  attemptInSalvo: number;
+  salvoBestScores: number[];
+  campaignCompleted: boolean;
+  config: TrebuchetConfig;
+  maxDistanceM: number;
+  maxKineticKj: number;
+  bestEfficiencyPct: number;
+  totalBricksDislodged: number;
+  hadGdaniskoHit: boolean;
+  hadCampBackfire: boolean;
+  testedLockedHinge: boolean;
+}
 
 const SANDBOX_DEFAULT_MISSION: SiegeMission = {
   index: 0,
@@ -218,10 +345,12 @@ export default function WielkiTrebuszExperience({
 
   const [modeId, setModeId] = useState<GameModeId>(initialMode);
   const [seed, setSeed] = useState<number>(initialSeed);
-  const [activeChallenge] = useState<ParsedChallenge | null>(initialChallenge);
+  const [activeChallenge, setActiveChallenge] = useState<ParsedChallenge | null>(
+    initialChallenge
+  );
   const [challengeBannerDismissed, setChallengeBannerDismissed] = useState(false);
+  const [hydratedSession, setHydratedSession] = useState(false);
 
-  // Misje wygenerowane deterministycznie z ziarna
   const campaignMissions = useMemo(() => generateCampaignMissions(seed), [seed]);
   const [salvoIndex, setSalvoIndex] = useState<number>(0);
   const [attemptInSalvo, setAttemptInSalvo] = useState<number>(0);
@@ -232,7 +361,6 @@ export default function WielkiTrebuszExperience({
   }>({ total: 0, sniperBonus: 0 });
   const [campaignCompleted, setCampaignCompleted] = useState<boolean>(false);
 
-  // Parametry poligonu w trybie Piaskownicy
   const [sandboxDistanceM, setSandboxDistanceM] = useState<number>(215);
   const [sandboxTargetZone, setSandboxTargetZone] = useState<
     "hurdycje" | "kurtyna" | "wieza_bramna" | "gdanisko_wykusz"
@@ -266,7 +394,6 @@ export default function WielkiTrebuszExperience({
     sandboxWindMs,
   ]);
 
-  // Konfiguracja fizyczna blidy (w Salwie 1 masa 5,75 t trafia prosto w dolny mur na 167 m przy 1. kliknięciu!)
   const [config, setConfig] = useState<TrebuchetConfig>(() => ({
     ...DEFAULT_TREBUCHET_CONFIG,
     counterweightMassKg:
@@ -295,22 +422,21 @@ export default function WielkiTrebuszExperience({
     }
   }, [modeId, currentMission.windSpeedMs, sandboxWindMs]);
 
-  // Stan symulacji i odtwarzania w 3D
+  // Stan symulacji i odtwarzania: playbackTimeRef zasila WebGL w 60 FPS, a playbackTimeS odświeża HUD w 10 Hz!
   const [activeResult, setActiveResult] = useState<ShotSimulationResult | null>(
     null
   );
   const [playbackTimeS, setPlaybackTimeS] = useState<number>(0);
+  const playbackTimeRef = useRef<number>(0);
   const [isFiring, setIsFiring] = useState<boolean>(false);
   const [shotSettled, setShotSettled] = useState<boolean>(false);
   const [isFastForward, setIsFastForward] = useState<boolean>(false);
 
-  // Narzędzia Inżyniera i kamera
   const [engineerDrawerOpen, setEngineerDrawerOpen] = useState<boolean>(false);
   const [slowMotion, setSlowMotion] = useState<boolean>(false);
   const [showVectors, setShowVectors] = useState<boolean>(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>("auto");
 
-  // Modale i audio HUD
   const [sourcesOpen, setSourcesOpen] = useState<boolean>(false);
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
@@ -319,7 +445,6 @@ export default function WielkiTrebuszExperience({
   const [verdictPortraitFallback, setVerdictPortraitFallback] =
     useState<boolean>(false);
 
-  // Statystyki sesji do rankingu i kart PNG
   const sessionStartMsRef = useRef<number>(Date.now());
   const runIdRef = useRef<string>(makeRunId());
   const [maxDistanceM, setMaxDistanceM] = useState<number>(0);
@@ -331,7 +456,6 @@ export default function WielkiTrebuszExperience({
   const [testedLockedHinge, setTestedLockedHinge] = useState<boolean>(false);
   const [rivalBeatenAnnounced, setRivalBeatenAnnounced] = useState<boolean>(false);
 
-  // Dane społeczności i podpisany link wyzwania
   const [communityData, setCommunityData] =
     useState<ShareCardCommunityData | null>(null);
   const [signedChallengeToken, setSignedChallengeToken] = useState<
@@ -356,6 +480,129 @@ export default function WielkiTrebuszExperience({
     }
   }, []);
 
+  // Hydratacja linku pojedynku (?w= / ?challenge=) lub zapisanego postępu kampanii z sessionStorage
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const sp = new URLSearchParams(window.location.search);
+    const rawChallengeToken = sp.get("w") ?? sp.get("challenge");
+
+    if (rawChallengeToken && !initialChallenge) {
+      const clientParsed = parseAndVerifyChallenge(sp);
+      if (clientParsed) {
+        setActiveChallenge(clientParsed);
+        setModeId(clientParsed.modeId);
+        setSeed(clientParsed.seed);
+        const challengeMissions = generateCampaignMissions(clientParsed.seed);
+        setConfig((prev) => ({
+          ...prev,
+          counterweightMassKg:
+            clientParsed.modeId === "piaskownica"
+              ? INITIAL_SANDBOX_MASS_KG
+              : INITIAL_CAMPAIGN_MASS_KG,
+          projectileId:
+            clientParsed.modeId === "piaskownica"
+              ? "granit_100"
+              : challengeMissions[0]?.recommendedProjectileId ?? "granit_100",
+          windSpeedMs:
+            clientParsed.modeId === "piaskownica"
+              ? 0
+              : challengeMissions[0]?.windSpeedMs ?? 0,
+        }));
+      }
+    } else if (!rawChallengeToken && !initialChallenge) {
+      try {
+        const rawSaved = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+        if (rawSaved) {
+          const saved = JSON.parse(rawSaved) as Partial<PersistedTrebuszSession>;
+          if (
+            saved &&
+            saved.v === 1 &&
+            (saved.modeId === "kampania" ||
+              saved.modeId === "dzienny" ||
+              saved.modeId === "piaskownica") &&
+            typeof saved.seed === "number" &&
+            Array.isArray(saved.salvoBestScores) &&
+            saved.salvoBestScores.length === 4
+          ) {
+            setModeId(saved.modeId);
+            setSeed(saved.seed);
+            setSalvoIndex(Math.max(0, Math.min(3, saved.salvoIndex ?? 0)));
+            setAttemptInSalvo(Math.max(0, Math.min(2, saved.attemptInSalvo ?? 0)));
+            setSalvoBestScores(
+              saved.salvoBestScores.map((n) =>
+                typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.min(250, n)) : 0
+              )
+            );
+            setCampaignCompleted(Boolean(saved.campaignCompleted));
+            if (saved.config && typeof saved.config === "object") {
+              setConfig((prev) => ({
+                ...prev,
+                ...saved.config,
+              }));
+            }
+            if (typeof saved.maxDistanceM === "number") setMaxDistanceM(saved.maxDistanceM);
+            if (typeof saved.maxKineticKj === "number") setMaxKineticKj(saved.maxKineticKj);
+            if (typeof saved.bestEfficiencyPct === "number")
+              setBestEfficiencyPct(saved.bestEfficiencyPct);
+            if (typeof saved.totalBricksDislodged === "number")
+              setTotalBricksDislodged(saved.totalBricksDislodged);
+            setHadGdaniskoHit(Boolean(saved.hadGdaniskoHit));
+            setHadCampBackfire(Boolean(saved.hadCampBackfire));
+            setTestedLockedHinge(Boolean(saved.testedLockedHinge));
+          }
+        }
+      } catch {
+        // ciche pominięcie ograniczeń sessionStorage
+      }
+    }
+    setHydratedSession(true);
+  }, [initialChallenge]);
+
+  // Zapisywanie postępu kampanii w sessionStorage (odporność na przypadkowe odświeżenie na telefonie)
+  useEffect(() => {
+    if (!hydratedSession || activeChallenge || typeof window === "undefined") return;
+    try {
+      const payload: PersistedTrebuszSession = {
+        v: 1,
+        modeId,
+        seed,
+        salvoIndex,
+        attemptInSalvo,
+        salvoBestScores,
+        campaignCompleted,
+        config,
+        maxDistanceM,
+        maxKineticKj,
+        bestEfficiencyPct,
+        totalBricksDislodged,
+        hadGdaniskoHit,
+        hadCampBackfire,
+        testedLockedHinge,
+      };
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    hydratedSession,
+    activeChallenge,
+    modeId,
+    seed,
+    salvoIndex,
+    attemptInSalvo,
+    salvoBestScores,
+    campaignCompleted,
+    config,
+    maxDistanceM,
+    maxKineticKj,
+    bestEfficiencyPct,
+    totalBricksDislodged,
+    hadGdaniskoHit,
+    hadCampBackfire,
+    testedLockedHinge,
+  ]);
+
   useEffect(() => {
     setIsMuted(soundEngine.isMuted());
     const unsubMute = soundEngine.subscribeMute((m) => setIsMuted(m));
@@ -365,7 +612,16 @@ export default function WielkiTrebuszExperience({
       soundEngine.triggerVoice("intro");
     }, 450);
 
-    fetch(apiUrl("/community"))
+    const sp =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const rawW = sp ? sp.get("w") ?? sp.get("challenge") : null;
+    const communityEndpoint = rawW
+      ? apiUrl(`/community?w=${encodeURIComponent(rawW)}`)
+      : apiUrl("/community");
+
+    fetch(communityEndpoint)
       .then((r) => (r.ok ? r.json() : null))
       .then((json: CommunityGetResponse | null) => {
         if (json && json.ok) {
@@ -378,6 +634,9 @@ export default function WielkiTrebuszExperience({
             gdaniskoHits: json.gdaniskoHits,
             campBackfires: json.campBackfires,
           });
+          if (json.verifiedChallenge) {
+            setActiveChallenge(json.verifiedChallenge);
+          }
         }
       })
       .catch(() => {
@@ -395,7 +654,6 @@ export default function WielkiTrebuszExperience({
     };
   }, [clearCampaignEndTimer]);
 
-  // Złoty łuk ducha rywala — widoczny od pierwszej sekundy pojedynku (?w=...), by celować świadomie!
   const ghostArcFrames = useMemo(() => {
     if (!activeChallenge) {
       return null;
@@ -452,6 +710,11 @@ export default function WielkiTrebuszExperience({
     }
   }, []);
 
+  const resetPlaybackClock = useCallback(() => {
+    playbackTimeRef.current = 0;
+    setPlaybackTimeS(0);
+  }, []);
+
   const handleFirstInteract = useCallback(() => {
     soundEngine.unlock();
     if (!hasInteracted) {
@@ -492,11 +755,11 @@ export default function WielkiTrebuszExperience({
       });
       if (!isFiring && shotSettled) {
         setActiveResult(null);
-        setPlaybackTimeS(0);
+        resetPlaybackClock();
         setShotSettled(false);
       }
     },
-    [handleFirstInteract, isFiring, shotSettled]
+    [handleFirstInteract, isFiring, resetPlaybackClock, shotSettled]
   );
 
   const handleChangeCounterweight = useCallback(
@@ -516,11 +779,11 @@ export default function WielkiTrebuszExperience({
       maybeTriggerFirstTouchVoice();
       if (!isFiring && shotSettled) {
         setActiveResult(null);
-        setPlaybackTimeS(0);
+        resetPlaybackClock();
         setShotSettled(false);
       }
     },
-    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, shotSettled]
+    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, resetPlaybackClock, shotSettled]
   );
 
   const handleSelectProjectile = useCallback(
@@ -531,11 +794,11 @@ export default function WielkiTrebuszExperience({
       maybeTriggerFirstTouchVoice();
       if (!isFiring && shotSettled) {
         setActiveResult(null);
-        setPlaybackTimeS(0);
+        resetPlaybackClock();
         setShotSettled(false);
       }
     },
-    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, shotSettled]
+    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, resetPlaybackClock, shotSettled]
   );
 
   const handleChangeSlingLength = useCallback(
@@ -551,11 +814,11 @@ export default function WielkiTrebuszExperience({
       maybeTriggerFirstTouchVoice();
       if (!isFiring && shotSettled) {
         setActiveResult(null);
-        setPlaybackTimeS(0);
+        resetPlaybackClock();
         setShotSettled(false);
       }
     },
-    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, shotSettled]
+    [handleFirstInteract, maybeTriggerFirstTouchVoice, isFiring, resetPlaybackClock, shotSettled]
   );
 
   const handleToggleHinge = useCallback(() => {
@@ -571,10 +834,10 @@ export default function WielkiTrebuszExperience({
     });
     if (!isFiring && shotSettled) {
       setActiveResult(null);
-      setPlaybackTimeS(0);
+      resetPlaybackClock();
       setShotSettled(false);
     }
-  }, [handleFirstInteract, isFiring, shotSettled]);
+  }, [handleFirstInteract, isFiring, resetPlaybackClock, shotSettled]);
 
   const handleToggleFastForward = useCallback(() => {
     const next = !fastForwardRef.current;
@@ -583,7 +846,6 @@ export default function WielkiTrebuszExperience({
     soundEngine.playWinchTick(next ? 0.85 : 0.35);
   }, []);
 
-  // Zapis ukończonej kampanii do /api/community
   const submitCompletedCampaign = useCallback(
     async (
       finalScore: number,
@@ -592,6 +854,12 @@ export default function WielkiTrebuszExperience({
       finalBackfire: boolean,
       finalSalvoScores: number[]
     ) => {
+      trackTrebuszComplete(
+        runIdRef.current,
+        finalScore,
+        finalGdanisko,
+        finalBackfire
+      );
       const rawElapsed = Date.now() - sessionStartMsRef.current;
       const durationMs = Math.max(4500, Math.min(3_500_000, Math.round(rawElapsed)));
       try {
@@ -632,7 +900,7 @@ export default function WielkiTrebuszExperience({
     [modeId, seed]
   );
 
-  // GŁÓWNY STRZAŁ BLIDY
+  // GŁÓWNY STRZAŁ BLIDY (playbackTimeRef w 60 Hz dla R3F, setPlaybackTimeS dławione do 10 Hz dla React HUD!)
   const handlePullTrigger = useCallback(() => {
     if (isFiring) return;
     handleFirstInteract();
@@ -647,10 +915,13 @@ export default function WielkiTrebuszExperience({
     setIsFastForward(false);
 
     const simResult = simulateTrebuchetShot(config, currentMission);
+    playbackTimeRef.current = 0;
     setActiveResult(simResult);
     setPlaybackTimeS(0);
     setIsFiring(true);
     setShotSettled(false);
+
+    trackTrebuszFirstShot(modeId, simResult.outcome);
 
     soundEngine.playTriggerSnap();
     soundEngine.playWoodCreak((config.counterweightMassKg - 3000) / 13000);
@@ -660,7 +931,6 @@ export default function WielkiTrebuszExperience({
       setAttemptInSalvo(nextAttemptNum);
     }
 
-    // Premia +15 pkt za snajperskie trafienie pierwszym głazem w salwie!
     const rawSalvoPts = simResult.salvoScore;
     const sniperBonus =
       modeId !== "piaskownica" && nextAttemptNum === 1 && rawSalvoPts >= 195
@@ -670,7 +940,10 @@ export default function WielkiTrebuszExperience({
     setLastEarnedSalvoPts({ total: effectiveSalvoPts, sniperBonus });
 
     let nextMaxDist = maxDistanceM;
-    if (simResult.impactDistanceM > nextMaxDist || (nextMaxDist === 0 && simResult.impactDistanceM < 0)) {
+    if (
+      simResult.impactDistanceM > nextMaxDist ||
+      (nextMaxDist === 0 && simResult.impactDistanceM < 0)
+    ) {
       nextMaxDist = simResult.impactDistanceM;
       setMaxDistanceM(nextMaxDist);
     }
@@ -712,6 +985,7 @@ export default function WielkiTrebuszExperience({
     const totalAnimDurationS = simResult.impactTimeS + 1.15;
     let simClockS = 0;
     let prevWallMs = performance.now();
+    let lastHudSyncMs = prevWallMs;
 
     const stepFrame = (nowMs: number) => {
       const dtWall = Math.min(2.0, Math.max(0.001, (nowMs - prevWallMs) / 1000));
@@ -722,24 +996,27 @@ export default function WielkiTrebuszExperience({
           ? 2.5
           : 1.0;
       simClockS += dtWall * speedScale;
+      playbackTimeRef.current = Math.min(simClockS, totalAnimDurationS);
 
       if (!releasePlayed && simClockS >= simResult.releaseTimeS) {
         releasePlayed = true;
         soundEngine.playSlingWhoosh(simResult.releaseSpeedMs);
+        setPlaybackTimeS(simClockS);
+        lastHudSyncMs = nowMs;
       }
 
       if (!impactPlayed && simClockS >= simResult.impactTimeS) {
         impactPlayed = true;
         soundEngine.playImpactForOutcome(simResult);
+        setPlaybackTimeS(simClockS);
+        lastHudSyncMs = nowMs;
 
-        // Przechwycenie żywego kadru rozbijanego muru do karty PNG!
         window.setTimeout(() => {
           captureWebGLDataUrl().then((url) => {
             if (url) setCapturedBackdropUrl(url);
           });
         }, 120);
 
-        // Sprawdzenie, czy właśnie pobito wynik rywala z linku wyzwania!
         if (
           activeChallenge &&
           activeChallenge.score > 0 &&
@@ -796,9 +1073,14 @@ export default function WielkiTrebuszExperience({
       }
 
       if (simClockS < totalAnimDurationS) {
-        setPlaybackTimeS(simClockS);
+        // 10 Hz HUD ticker (co 100 ms) zamiast 60 Hz pełnych re-renderów drzewa Reacta!
+        if (nowMs - lastHudSyncMs >= 100) {
+          lastHudSyncMs = nowMs;
+          setPlaybackTimeS(simClockS);
+        }
         rafRef.current = requestAnimationFrame(stepFrame);
       } else {
+        playbackTimeRef.current = totalAnimDurationS;
         setPlaybackTimeS(totalAnimDurationS);
         setIsFiring(false);
         setShotSettled(true);
@@ -806,7 +1088,6 @@ export default function WielkiTrebuszExperience({
         setIsFastForward(false);
         rafRef.current = null;
 
-        // Domknięcie kampanii po wyczerpaniu 4. salwy (z dłuższym oddechem po trafieniu w Gdanisko lub pobiciu rywala!)
         if (
           modeId !== "piaskownica" &&
           salvoIndex === campaignMissions.length - 1 &&
@@ -856,7 +1137,6 @@ export default function WielkiTrebuszExperience({
     submitCompletedCampaign,
   ]);
 
-  // Obsługa klawisza Spacji: strzał w spoczynku lub przełączenie przyspieszenia 2,5× w locie
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (sourcesOpen || shareOpen || campaignCompleted) return;
@@ -866,7 +1146,7 @@ export default function WielkiTrebuszExperience({
         e.preventDefault();
         if (!isFiring) {
           handlePullTrigger();
-        } else if (playbackTimeS > (activeResult?.releaseTimeS ?? 0.85)) {
+        } else if (playbackTimeRef.current > (activeResult?.releaseTimeS ?? 0.85)) {
           handleToggleFastForward();
         }
       }
@@ -878,7 +1158,6 @@ export default function WielkiTrebuszExperience({
     shareOpen,
     campaignCompleted,
     isFiring,
-    playbackTimeS,
     activeResult?.releaseTimeS,
     handlePullTrigger,
     handleToggleFastForward,
@@ -888,9 +1167,9 @@ export default function WielkiTrebuszExperience({
     if (isFiring) return;
     soundEngine.playWinchTick(0.5);
     setActiveResult(null);
-    setPlaybackTimeS(0);
+    resetPlaybackClock();
     setShotSettled(false);
-  }, [isFiring]);
+  }, [isFiring, resetPlaybackClock]);
 
   const handleAdvanceSalvo = useCallback(() => {
     if (isFiring) return;
@@ -903,7 +1182,7 @@ export default function WielkiTrebuszExperience({
       setSalvoIndex(nextIdx);
       setAttemptInSalvo(0);
       setActiveResult(null);
-      setPlaybackTimeS(0);
+      resetPlaybackClock();
       setShotSettled(false);
       setConfig((prev) => ({
         ...prev,
@@ -929,6 +1208,7 @@ export default function WielkiTrebuszExperience({
     clearCampaignEndTimer,
     salvoIndex,
     campaignMissions,
+    resetPlaybackClock,
     totalScore,
     submitCompletedCampaign,
     maxDistanceM,
@@ -964,7 +1244,7 @@ export default function WielkiTrebuszExperience({
       setLastEarnedSalvoPts({ total: 0, sniperBonus: 0 });
       setCampaignCompleted(false);
       setActiveResult(null);
-      setPlaybackTimeS(0);
+      resetPlaybackClock();
       setIsFiring(false);
       setShotSettled(false);
       setSignedChallengeToken(null);
@@ -994,7 +1274,7 @@ export default function WielkiTrebuszExperience({
         }));
       }
     },
-    [activeChallenge?.seed, clearCampaignEndTimer, sandboxWindMs, seed]
+    [activeChallenge?.seed, clearCampaignEndTimer, resetPlaybackClock, sandboxWindMs, seed]
   );
 
   const handleOpenShare = useCallback(async () => {
@@ -1053,15 +1333,34 @@ export default function WielkiTrebuszExperience({
     communityData.percentile > 0 &&
     totalScore > 0;
 
+  const modeTabs = [
+    {
+      id: "kampania" as const,
+      labelMobile: "Kampania",
+      labelDesktop: "Kampania (4 Salwy)",
+    },
+    {
+      id: "dzienny" as const,
+      labelMobile: "Rozkaz Dnia",
+      labelDesktop: "Rozkaz Dnia",
+    },
+    {
+      id: "piaskownica" as const,
+      labelMobile: "Warsztat",
+      labelDesktop: "Piaskownica",
+    },
+  ];
+
   return (
     <main className="relative h-[100dvh] w-full overflow-hidden bg-[#08070a] select-none">
-      {/* WARSTWA 0: Pełnoekranowa scena 3D WebGL (React Three Fiber) */}
+      {/* WARSTWA 0: Pełnoekranowa scena 3D WebGL (ładowana dynamicznie bez blokowania powłoki HTML!) */}
       <div className="absolute inset-0 z-0">
-        <TrebuchetCanvas
+        <DynamicTrebuchetCanvas
           config={config}
           mission={currentMission}
           activeResult={activeResult}
           playbackTimeS={playbackTimeS}
+          playbackTimeRef={playbackTimeRef}
           isFiring={isFiring}
           slowMotion={slowMotion}
           showVectors={showVectors}
@@ -1082,129 +1381,172 @@ export default function WielkiTrebuszExperience({
         />
       </div>
 
-      {/* WARSTWA 1: Górny Pasek Nawigacji i Trybów (zero kolizji na 375px!) */}
+      {/* WARSTWA 1: Górny Pasek Nawigacji, Monogramu SD, H1, YouTube i Trybów (100% celów >= 44px!) */}
       <header
-        className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[#d4a054]/20 bg-[#08070a]/84 px-2 py-1.5 backdrop-blur-md sm:px-4"
+        className="relative z-30 border-b border-[#d4a054]/20 bg-[#08070a]/88 px-2 py-1.5 backdrop-blur-md sm:px-4"
         style={{ paddingTop: "max(0.375rem, env(safe-area-inset-top, 0px))" }}
       >
-        <div className="flex min-w-0 items-center gap-1 sm:gap-2.5">
-          <a
-            href="https://swiadek-dziejow.pl"
-            title="Wróć do portalu Świadek Dziejów"
-            className="font-mono-brand flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-white/12 bg-[#120e0b]/90 px-2 py-1 text-[11px] font-semibold text-[#d4a054] transition hover:border-[#d4a054]/50 hover:text-[#f0c878] sm:min-h-[36px] sm:px-2.5"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span className="sm:hidden">ŚD</span>
-            <span className="hidden sm:inline">Świadek Dziejów</span>
-          </a>
-
-          {/* Przełącznik trybów gry — czytelne polskie nazwy na mobile i desktopie */}
-          <nav
-            aria-label="Tryb rozgrywki"
-            className="flex items-center rounded-lg border border-white/10 bg-[#120e0b]/90 p-0.5"
-          >
-            {(
-              [
-                {
-                  id: "kampania",
-                  labelMobile: "Kampania",
-                  labelDesktop: "Kampania (4 Salwy)",
-                },
-                {
-                  id: "dzienny",
-                  labelMobile: "Rozkaz",
-                  labelDesktop: "Rozkaz Dnia",
-                },
-                {
-                  id: "piaskownica",
-                  labelMobile: "Warsztat",
-                  labelDesktop: "Piaskownica",
-                },
-              ] as const
-            ).map((tab) => {
-              const active = modeId === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() =>
-                    handleSwitchMode(
-                      tab.id,
-                      tab.id === "kampania" && !activeChallenge
-                        ? DEFAULT_CAMPAIGN_SEED
-                        : undefined
-                    )
-                  }
-                  className={`min-h-[30px] rounded-md px-1.5 py-1 text-[11px] font-semibold transition sm:px-2.5 sm:text-xs ${
-                    active
-                      ? "bg-[#d4a054] text-[#08070a] shadow-sm"
-                      : "text-[#c2b7a6] hover:text-[#f3ede2]"
-                  }`}
-                >
-                  <span className="md:hidden">{tab.labelMobile}</span>
-                  <span className="hidden md:inline">{tab.labelDesktop}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Prawa strona paska HUD (na <640px wynik wyświetlamy w pasku misji, by dać pełen oddech zakładkom!) */}
-        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          {modeId !== "piaskownica" && (
-            <div
-              className="font-mono-brand hidden min-h-[36px] items-center gap-1 rounded-lg border border-[#d4a054]/35 bg-[#120e0b]/90 px-2.5 py-1 text-xs sm:flex"
-              title="Aktualny wynik kampanii 4 salw"
+        <div className="flex items-center justify-between gap-1.5 sm:gap-2.5">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+            <a
+              href={`${SITE_ORIGIN}/`}
+              title="Wróć do portalu Świadek Dziejów"
+              onClick={() => trackEcoCrossNav("portal-home", "topbar")}
+              className="font-mono-brand flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-white/12 bg-[#120e0b]/95 px-2.5 py-1.5 text-xs font-semibold text-[#f3ede2] transition hover:border-[#d4a054]/55 hover:text-[#f0c878]"
             >
-              <Award className="h-3.5 w-3.5 text-[#f0c878]" />
-              <span className="font-bold text-[#f0c878]">{totalScore}</span>
-              <span className="text-[#9e9383]">/1000</span>
-            </div>
-          )}
+              <ArrowLeft className="h-3.5 w-3.5 text-[#d4a054]" aria-hidden="true" />
+              <span
+                aria-hidden="true"
+                className="flex h-6 w-6 items-center justify-center rounded bg-[#d4a054] text-[10.5px] font-extrabold text-[#08070a]"
+              >
+                SD
+              </span>
+              <span className="sr-only sm:not-sr-only sm:inline">Świadek Dziejów</span>
+            </a>
 
-          <button
-            type="button"
-            onClick={() => setSourcesOpen(true)}
-            title="Skąd to wiemy? Fakty źródłowe, równania i mity"
-            aria-label="Skąd to wiemy? Źródła i fizyka"
-            className="flex min-h-[34px] min-w-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#4ecdc4]/35 bg-[#4ecdc4]/10 px-2 py-1 text-[11px] font-semibold text-[#7ee8e0] transition hover:bg-[#4ecdc4]/20 sm:min-h-[36px] sm:px-2.5 sm:text-xs"
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Skąd to wiemy?</span>
-          </button>
+            <h1 className="font-serif-brand truncate text-xs font-bold text-[#f3ede2] sm:text-sm md:text-base">
+              Wielki Trebusz
+              <span className="sr-only">
+                : Tajemnica Palca Spustowego i Fizyka Oblężnicza 3D
+              </span>
+            </h1>
 
-          <button
-            type="button"
-            onClick={handleOpenShare}
-            title="Generuj kartę wyniku PNG (4:5 / 9:16) i wyzwij znajomych"
-            aria-label="Udostępnij wynik i wyzwij znajomych"
-            className="flex min-h-[34px] min-w-[34px] items-center justify-center gap-1.5 rounded-lg border border-[#d4a054]/40 bg-[#d4a054]/14 px-2 py-1 text-[11px] font-semibold text-[#f0c878] transition hover:bg-[#d4a054]/25 sm:min-h-[36px] sm:px-2.5 sm:text-xs"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Wyzwij</span>
-          </button>
+            {/* Przełącznik trybów gry na ekranach >= lg */}
+            <nav
+              aria-label="Tryb rozgrywki"
+              className="hidden items-center gap-0.5 rounded-xl border border-white/10 bg-[#120e0b]/90 p-0.5 lg:flex"
+            >
+              {modeTabs.map((tab) => {
+                const active = modeId === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() =>
+                      handleSwitchMode(
+                        tab.id,
+                        tab.id === "kampania" && !activeChallenge
+                          ? DEFAULT_CAMPAIGN_SEED
+                          : undefined
+                      )
+                    }
+                    className={`min-h-[44px] rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? "bg-[#d4a054] text-[#08070a] shadow-sm"
+                        : "text-[#c2b7a6] hover:text-[#f3ede2]"
+                    }`}
+                  >
+                    {tab.labelDesktop}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.unlock();
-              soundEngine.toggleMute();
-            }}
-            title={isMuted ? "Włącz głos Świadka i dźwięki fizyki" : "Wycisz dźwięk"}
-            aria-label={isMuted ? "Włącz dźwięk" : "Wycisz dźwięk"}
-            className={`flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border transition sm:min-h-[36px] sm:min-w-[36px] ${
-              isMuted
-                ? "border-[#e05a47]/45 bg-[#e05a47]/15 text-[#ff8f7e]"
-                : "border-white/15 bg-[#120e0b]/90 text-[#f0c878] hover:border-[#d4a054]/50"
-            }`}
-          >
-            {isMuted ? (
-              <VolumeX className="h-4 w-4" />
-            ) : (
-              <Volume2 className="h-4 w-4" />
+          {/* Prawa strona paska HUD — wszystkie akcje >= 44x44px + widoczny link YouTube */}
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+            {modeId !== "piaskownica" && (
+              <div
+                className="font-mono-brand hidden min-h-[44px] items-center gap-1 rounded-xl border border-[#d4a054]/35 bg-[#120e0b]/90 px-2.5 py-1 text-xs md:flex"
+                title="Aktualny wynik kampanii 4 salw"
+              >
+                <Award className="h-3.5 w-3.5 text-[#f0c878]" aria-hidden="true" />
+                <span className="font-bold text-[#f0c878]">{totalScore}</span>
+                <span className="text-[#9e9383]">/1000</span>
+              </div>
             )}
-          </button>
+
+            <a
+              href="https://www.youtube.com/watch?v=sAvimujndDU"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Obejrzyj film Świadka Dziejów: Polska za Kazimierza Wielkiego (zamki i obronność)"
+              onClick={() => trackOutboundYouTubeClick("sAvimujndDU", "topbar")}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#e05a47]/45 bg-[#e05a47]/14 px-2.5 py-1.5 text-xs font-semibold text-[#ffd5ce] transition hover:border-[#ff8f7e] hover:bg-[#e05a47]/25"
+            >
+              <Play className="h-3.5 w-3.5 fill-current text-[#ff8f7e]" aria-hidden="true" />
+              <span className="hidden sm:inline">YouTube</span>
+              <span className="sr-only">
+                {" "}
+                — film Świadka Dziejów: Polska za Kazimierza Wielkiego
+              </span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => setSourcesOpen(true)}
+              title="Skąd to wiemy? Fakty źródłowe, równania i ekosystem Świadka Dziejów"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#4ecdc4]/35 bg-[#4ecdc4]/10 px-2.5 py-1.5 text-xs font-semibold text-[#7ee8e0] transition hover:bg-[#4ecdc4]/20"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              <span className="sr-only xl:not-sr-only xl:inline">Skąd to wiemy?</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenShare}
+              title="Generuj kartę wyniku PNG (4:5 / 9:16) i wyzwij znajomych"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#d4a054]/40 bg-[#d4a054]/14 px-2.5 py-1.5 text-xs font-semibold text-[#f0c878] transition hover:bg-[#d4a054]/25"
+            >
+              <Share2 className="h-4 w-4" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only sm:inline">Wyzwij</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.unlock();
+                soundEngine.toggleMute();
+              }}
+              title={isMuted ? "Włącz głos Świadka i dźwięki fizyki" : "Wycisz dźwięk"}
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border transition ${
+                isMuted
+                  ? "border-[#e05a47]/45 bg-[#e05a47]/15 text-[#ff8f7e]"
+                  : "border-white/15 bg-[#120e0b]/90 text-[#f0c878] hover:border-[#d4a054]/50"
+              }`}
+            >
+              {isMuted ? (
+                <VolumeX className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span className="sr-only">
+                {isMuted ? "Włącz dźwięk" : "Wycisz dźwięk"}
+              </span>
+            </button>
+          </div>
         </div>
+
+        {/* Drugi rząd na ekranach < lg: pełnoekranowe zakładki trybów >= 44px bez ścisku na 320px/390px */}
+        <nav
+          aria-label="Tryb rozgrywki mobilny"
+          className="mt-1.5 grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-[#120e0b]/90 p-0.5 lg:hidden"
+        >
+          {modeTabs.map((tab) => {
+            const active = modeId === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() =>
+                  handleSwitchMode(
+                    tab.id,
+                    tab.id === "kampania" && !activeChallenge
+                      ? DEFAULT_CAMPAIGN_SEED
+                      : undefined
+                  )
+                }
+                className={`min-h-[44px] rounded-lg px-2 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? "bg-[#d4a054] text-[#08070a] shadow-sm"
+                    : "text-[#c2b7a6] hover:text-[#f3ede2]"
+                }`}
+              >
+                {tab.labelMobile}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {/* Pływający dymek na żywo Świadka Dziejów */}
@@ -1221,7 +1563,7 @@ export default function WielkiTrebuszExperience({
       {/* Pigułka celu aktualnej misji i wiatru (prawy górny róg na desktopie) + Baner Wyzwania */}
       <div
         className="pointer-events-none fixed right-2.5 z-20 flex flex-col items-end gap-1.5 sm:right-4"
-        style={{ top: "calc(env(safe-area-inset-top, 0px) + 54px)" }}
+        style={{ top: "calc(env(safe-area-inset-top, 0px) + 64px)" }}
       >
         <div className="hidden rounded-xl border border-[#d4a054]/30 bg-[#0c0a08]/84 px-3 py-2 text-right shadow-lg backdrop-blur-md lg:block">
           <div className="flex items-center justify-end gap-2">
@@ -1238,7 +1580,7 @@ export default function WielkiTrebuszExperience({
           </p>
           <div className="font-mono-brand mt-1 flex items-center justify-end gap-3 text-[11px] text-[#c2b7a6]">
             <span className="flex items-center gap-1 text-[#f0c878]">
-              <Target className="h-3.5 w-3.5" />
+              <Target className="h-3.5 w-3.5" aria-hidden="true" />
               Cel: {currentMission.castleDistanceM} m
             </span>
             <span
@@ -1250,7 +1592,7 @@ export default function WielkiTrebuszExperience({
                     : "text-[#c2b7a6]"
               }`}
             >
-              <Wind className="h-3.5 w-3.5" />
+              <Wind className="h-3.5 w-3.5" aria-hidden="true" />
               Wiatr:{" "}
               {currentMission.windSpeedMs > 0
                 ? `+${currentMission.windSpeedMs.toFixed(1).replace(".", ",")} m/s (w plecy)`
@@ -1263,10 +1605,10 @@ export default function WielkiTrebuszExperience({
 
         {/* Baner Rękawicy Wyzywającego (gdy wejście z linku ?w=...) */}
         {activeChallenge && !challengeBannerDismissed && (
-          <div className="pointer-events-auto max-w-[340px] rounded-xl border border-[#f0c878]/50 bg-[#16110b]/92 px-3 py-2 shadow-xl backdrop-blur-md">
+          <div className="pointer-events-auto mt-10 max-w-[340px] rounded-xl border border-[#f0c878]/50 bg-[#16110b]/92 px-3 py-2 shadow-xl backdrop-blur-md lg:mt-0">
             <div className="flex items-center justify-between gap-2">
               <span className="font-mono-brand flex items-center gap-1.5 text-[10px] font-bold tracking-[0.14em] text-[#f0c878] uppercase">
-                <Swords className="h-3.5 w-3.5 shrink-0" />
+                <Swords className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
                   {activeChallenge.verified && activeChallenge.callsign
                     ? `${activeChallenge.callsign} rzuca rękawicę!`
@@ -1276,10 +1618,10 @@ export default function WielkiTrebuszExperience({
               <button
                 type="button"
                 onClick={() => setChallengeBannerDismissed(true)}
-                className="px-1 text-[11px] text-[#9e9383] hover:text-[#f3ede2]"
-                aria-label="Ukryj pasek pojedynku"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-xs text-[#c2b7a6] hover:text-[#f3ede2]"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
+                <span className="sr-only">Ukryj pasek pojedynku</span>
               </button>
             </div>
             <div className="font-mono-brand mt-1 flex items-center justify-between gap-2 text-xs">
@@ -1314,14 +1656,14 @@ export default function WielkiTrebuszExperience({
         )}
       </div>
 
-      {/* WARSTWA 2: Dolny Pokład Sterowania Kciukiem (100% ergonomii 375x667, zero ukrytego scrolla!) */}
+      {/* WARSTWA 2: Dolny Pokład Sterowania Kciukiem (100% celów >= 44px!) */}
       <section
         aria-label="Panel sterowania blidą"
         className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col items-center px-2 pt-1.5 sm:px-4"
         style={{ paddingBottom: "max(0.45rem, env(safe-area-inset-bottom, 0px))" }}
       >
         <div className="pointer-events-auto w-full max-w-3xl space-y-1.5">
-          {/* Karta telemetrii ostatniego strzału (czysta informacja zwrotna bez duplikowania przycisków CTA) */}
+          {/* Karta telemetrii ostatniego strzału */}
           {outcomeSummary && activeResult && !campaignCompleted && (
             <div className="animate-toast rounded-xl border border-[#d4a054]/40 bg-[#0d0a08]/92 px-3 py-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.75)] backdrop-blur-md sm:py-2">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -1370,26 +1712,28 @@ export default function WielkiTrebuszExperience({
 
           {/* Szuflada dodatkowych narzędzi inżyniera */}
           {engineerDrawerOpen && (
-            <div className="animate-toast rounded-xl border border-[#d4a054]/30 bg-[#0d0a08]/92 p-2.5 shadow-xl backdrop-blur-md sm:p-3">
+            <div className="animate-toast rounded-xl border border-[#d4a054]/30 bg-[#0d0a08]/94 p-2.5 shadow-xl backdrop-blur-md sm:p-3">
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[#c2b7a6]">Długość liny procy</span>
+                    <label htmlFor="slider-sling" className="text-[#c2b7a6]">
+                      Długość liny procy
+                    </label>
                     <span className="font-mono-brand font-bold text-[#f0c878]">
                       {config.slingLengthM.toFixed(1).replace(".", ",")} m
                     </span>
                   </div>
                   <input
+                    id="slider-sling"
                     type="range"
                     min={8.0}
                     max={14.5}
                     step={0.1}
                     value={config.slingLengthM}
-                    aria-label="Długość liny procy w metrach"
                     onChange={(e) =>
                       handleChangeSlingLength(Number(e.target.value))
                     }
-                    className="brass-slider min-h-[32px] w-full"
+                    className="brass-slider min-h-[44px] w-full"
                   />
                 </div>
 
@@ -1408,7 +1752,7 @@ export default function WielkiTrebuszExperience({
                   <button
                     type="button"
                     onClick={handleToggleHinge}
-                    className={`flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                    className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold transition ${
                       config.hingedCounterweight
                         ? "border-[#4ecdc4]/45 bg-[#4ecdc4]/15 text-[#7ee8e0]"
                         : "border-[#e05a47]/50 bg-[#e05a47]/20 text-[#ff9b8c]"
@@ -1416,12 +1760,12 @@ export default function WielkiTrebuszExperience({
                   >
                     {config.hingedCounterweight ? (
                       <>
-                        <Unlock className="h-3.5 w-3.5" />
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Wahliwa</span>
                       </>
                     ) : (
                       <>
-                        <Lock className="h-3.5 w-3.5" />
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Sztywna</span>
                       </>
                     )}
@@ -1429,30 +1773,33 @@ export default function WielkiTrebuszExperience({
                 </div>
               </div>
 
-              {/* Dodatkowe suwaki poligonu w trybie Piaskownicy */}
               {modeId === "piaskownica" && (
                 <div className="mt-2.5 grid grid-cols-1 gap-2.5 border-t border-white/10 pt-2.5 sm:grid-cols-3">
                   <div>
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#c2b7a6]">Dystans zamku</span>
+                      <label htmlFor="slider-sandbox-dist" className="text-[#c2b7a6]">
+                        Dystans zamku
+                      </label>
                       <span className="font-mono-brand text-[#f0c878]">
                         {sandboxDistanceM} m
                       </span>
                     </div>
                     <input
+                      id="slider-sandbox-dist"
                       type="range"
                       min={150}
                       max={275}
                       step={5}
                       value={sandboxDistanceM}
-                      aria-label="Dystans zamku w metrach"
                       onChange={(e) => setSandboxDistanceM(Number(e.target.value))}
-                      className="brass-slider min-h-[32px] w-full"
+                      className="brass-slider min-h-[44px] w-full"
                     />
                   </div>
                   <div>
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#c2b7a6]">Wiatr znad rzeki</span>
+                      <label htmlFor="slider-sandbox-wind" className="text-[#c2b7a6]">
+                        Wiatr znad rzeki
+                      </label>
                       <span className="font-mono-brand text-[#f0c878]">
                         {sandboxWindMs > 0
                           ? `+${formatPlNumber(sandboxWindMs)}`
@@ -1461,14 +1808,14 @@ export default function WielkiTrebuszExperience({
                       </span>
                     </div>
                     <input
+                      id="slider-sandbox-wind"
                       type="range"
                       min={-9}
                       max={8}
                       step={0.5}
                       value={sandboxWindMs}
-                      aria-label="Prędkość wiatru"
                       onChange={(e) => setSandboxWindMs(Number(e.target.value))}
-                      className="brass-slider min-h-[32px] w-full"
+                      className="brass-slider min-h-[44px] w-full"
                     />
                   </div>
                   <div>
@@ -1486,7 +1833,7 @@ export default function WielkiTrebuszExperience({
                           key={z.id}
                           type="button"
                           onClick={() => setSandboxTargetZone(z.id)}
-                          className={`rounded px-1.5 py-1 text-[10.5px] font-semibold ${
+                          className={`min-h-[44px] rounded-lg px-2 py-1.5 text-xs font-semibold ${
                             sandboxTargetZone === z.id
                               ? "bg-[#d4a054] text-[#08070a]"
                               : "bg-white/6 text-[#c2b7a6]"
@@ -1500,13 +1847,12 @@ export default function WielkiTrebuszExperience({
                 </div>
               )}
 
-              {/* Przełączniki widoku: Slow-Mo, Wektory 3D, Kamera */}
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 pt-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setSlowMotion((v) => !v)}
-                    className={`min-h-[30px] rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                    className={`min-h-[44px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
                       slowMotion
                         ? "border-[#f0c878] bg-[#d4a054]/25 text-[#f0c878]"
                         : "border-white/12 bg-white/5 text-[#c2b7a6]"
@@ -1517,7 +1863,7 @@ export default function WielkiTrebuszExperience({
                   <button
                     type="button"
                     onClick={() => setShowVectors((v) => !v)}
-                    className={`min-h-[30px] rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                    className={`min-h-[44px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
                       showVectors
                         ? "border-[#4ecdc4] bg-[#4ecdc4]/20 text-[#7ee8e0]"
                         : "border-white/12 bg-white/5 text-[#c2b7a6]"
@@ -1527,8 +1873,8 @@ export default function WielkiTrebuszExperience({
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <Eye className="h-3.5 w-3.5 text-[#9e9383]" />
+                <div className="flex flex-wrap items-center gap-1">
+                  <Eye className="h-3.5 w-3.5 text-[#9e9383]" aria-hidden="true" />
                   {(
                     [
                       { id: "auto", label: "Auto" },
@@ -1540,7 +1886,7 @@ export default function WielkiTrebuszExperience({
                       key={cam.id}
                       type="button"
                       onClick={() => setCameraMode(cam.id)}
-                      className={`min-h-[28px] rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                      className={`min-h-[44px] rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                         cameraMode === cam.id
                           ? "bg-[#d4a054] text-[#08070a]"
                           : "bg-white/6 text-[#c2b7a6] hover:text-[#f3ede2]"
@@ -1554,10 +1900,10 @@ export default function WielkiTrebuszExperience({
             </div>
           )}
 
-          {/* Główna konsola kciuka (4 pociski zawsze widoczne jednocześnie na 375px, 0 poziomego scrolla!) */}
-          <div className="archival-frame rounded-2xl bg-[#0c0a08]/90 px-2.5 py-2 backdrop-blur-md sm:px-4 sm:py-2.5">
-            {/* Kompaktowy pasek misji na mobile (< lg) z wektorowymi ikonami i wynikiem */}
-            <div className="mb-1.5 flex items-center justify-between gap-1.5 border-b border-white/8 pb-1 text-[10.5px] lg:hidden">
+          {/* Główna konsola kciuka */}
+          <div className="archival-frame rounded-2xl bg-[#0c0a08]/92 px-2.5 py-2 backdrop-blur-md sm:px-4 sm:py-2.5">
+            {/* Kompaktowy pasek misji na mobile (< lg) */}
+            <div className="mb-1 flex items-center justify-between gap-1.5 border-b border-white/8 pb-1 text-[10.5px] lg:hidden">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="font-mono-brand shrink-0 font-bold text-[#d4a054]">
                   {modeId === "piaskownica"
@@ -1568,9 +1914,9 @@ export default function WielkiTrebuszExperience({
                   {currentMission.titlePl.replace(/^Salwa [IV]+:\s*/, "")}
                 </span>
               </div>
-              <div className="font-mono-brand flex shrink-0 items-center gap-2 text-[10px]">
+              <div className="font-mono-brand flex shrink-0 items-center gap-2 text-[10.5px]">
                 <span className="flex items-center gap-0.5 text-[#f0c878]">
-                  <Target className="h-3 w-3" />
+                  <Target className="h-3 w-3" aria-hidden="true" />
                   {currentMission.castleDistanceM} m
                 </span>
                 <span
@@ -1579,27 +1925,26 @@ export default function WielkiTrebuszExperience({
                       ? "text-[#ff8f7e]"
                       : currentMission.windSpeedMs > 0.5
                         ? "text-[#4ecdc4]"
-                        : "text-[#9e9383]"
+                        : "text-[#c2b7a6]"
                   }`}
                 >
-                  <Wind className="h-3 w-3" />
+                  <Wind className="h-3 w-3" aria-hidden="true" />
                   {currentMission.windSpeedMs > 0
                     ? `+${formatPlNumber(currentMission.windSpeedMs)}`
                     : formatPlNumber(currentMission.windSpeedMs)}{" "}
                   m/s
                 </span>
                 {modeId !== "piaskownica" && (
-                  <span className="flex items-center gap-0.5 font-bold text-[#f0c878] sm:hidden">
-                    <Award className="h-3 w-3" />
+                  <span className="flex items-center gap-0.5 font-bold text-[#f0c878] md:hidden">
+                    <Award className="h-3 w-3" aria-hidden="true" />
                     {totalScore}
                   </span>
                 )}
               </div>
             </div>
 
-            {/* 2 główne suwaki fizyczne (zsynchronizowane 1:1 z uchwytami 3D!) */}
+            {/* 2 główne suwaki fizyczne (min-h-[44px]) */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-              {/* Suwak 1: Kąt żelaznego palca spustowego */}
               <div>
                 <div className="flex items-baseline justify-between gap-1">
                   <label
@@ -1621,14 +1966,13 @@ export default function WielkiTrebuszExperience({
                   disabled={isFiring}
                   value={config.prongAngleDeg}
                   onChange={(e) => handleChangeProngAngle(Number(e.target.value))}
-                  className="brass-slider min-h-[32px] w-full"
+                  className="brass-slider min-h-[44px] w-full"
                 />
                 <div className={`truncate text-[9.5px] ${prongZone.colorClass}`}>
                   {prongZone.text}
                 </div>
               </div>
 
-              {/* Suwak 2: Masa skrzyni przeciwwagi */}
               <div>
                 <div className="flex items-baseline justify-between gap-1">
                   <label
@@ -1657,18 +2001,18 @@ export default function WielkiTrebuszExperience({
                   onChange={(e) =>
                     handleChangeCounterweight(Number(e.target.value))
                   }
-                  className="brass-slider min-h-[32px] w-full"
+                  className="brass-slider min-h-[44px] w-full"
                 />
-                <div className="truncate text-[9.5px] text-[#9e9383]">
+                <div className="truncate text-[9.5px] text-[#c2b7a6]">
                   {PROJECTILES[config.projectileId].shortNamePl} • przełożenie 5,0:1
                 </div>
               </div>
             </div>
 
-            {/* Rząd wyboru amunicji + akcje główne (4 pociski zawsze w pełnej widoczności!) */}
+            {/* Rząd wyboru amunicji (>= 44px) + akcje główne (>= 44px) */}
             <div className="mt-1.5 flex flex-col gap-1.5 sm:mt-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
               <div
-                className="flex w-full items-center gap-1 sm:w-auto sm:gap-1.5"
+                className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:gap-1.5"
                 role="radiogroup"
                 aria-label="Wybór pocisku"
               >
@@ -1686,14 +2030,17 @@ export default function WielkiTrebuszExperience({
                       disabled={isFiring}
                       onClick={() => handleSelectProjectile(p.id)}
                       title={p.descriptionPl}
-                      className={`flex min-h-[34px] flex-auto items-center justify-center gap-1 rounded-lg border px-1.5 py-1 text-[10.5px] leading-tight font-semibold whitespace-nowrap transition sm:min-h-[36px] sm:flex-initial sm:px-2.5 sm:text-xs ${
+                      className={`flex min-h-[44px] items-center justify-center gap-1 rounded-xl border px-1 py-1 text-[10.5px] leading-tight font-semibold whitespace-nowrap transition sm:px-2.5 sm:text-xs ${
                         selected
                           ? "border-[#f0c878] bg-[#d4a054]/22 text-[#f0c878]"
                           : "border-white/10 bg-[#161310] text-[#c2b7a6] hover:text-[#f3ede2]"
                       }`}
                     >
                       {p.isIncendiary ? (
-                        <Flame className="h-3 w-3 shrink-0 text-[#ff8f7e]" />
+                        <Flame
+                          className="h-3 w-3 shrink-0 text-[#ff8f7e]"
+                          aria-hidden="true"
+                        />
                       ) : (
                         <span
                           className="h-2 w-2 shrink-0 rounded-full bg-[#c2b7a6]"
@@ -1706,8 +2053,28 @@ export default function WielkiTrebuszExperience({
                 })}
               </div>
 
-              {/* Prawa sekcja przycisków: Inżynier + pojedyncza czytelna ścieżka CTA */}
               <div className="flex items-center justify-end gap-1.5">
+                {modeId !== "piaskownica" &&
+                  !isFiring &&
+                  (salvoIndex > 0 || attemptInSalvo > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSwitchMode(
+                          modeId,
+                          modeId === "kampania" && !activeChallenge
+                            ? DEFAULT_CAMPAIGN_SEED
+                            : seed
+                        )
+                      }
+                      title="Zacznij kampanię od pierwszej salwy"
+                      className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-white/14 bg-[#161310] px-2.5 py-1.5 text-xs font-semibold text-[#c2b7a6] transition hover:border-[#d4a054]/50 hover:text-[#f3ede2]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="sr-only sm:not-sr-only sm:inline">Od nowa</span>
+                    </button>
+                  )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -1716,7 +2083,7 @@ export default function WielkiTrebuszExperience({
                   }}
                   title="Więcej parametrów inżynieryjnych (proca, blokada skrzyni, slow-mo, wektory)"
                   aria-expanded={engineerDrawerOpen}
-                  className={`flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                     engineerDrawerOpen ||
                     !config.hingedCounterweight ||
                     slowMotion ||
@@ -1725,34 +2092,36 @@ export default function WielkiTrebuszExperience({
                       : "border-white/14 bg-[#161310] text-[#c2b7a6] hover:text-[#f3ede2]"
                   }`}
                 >
-                  <Sliders className="h-3.5 w-3.5" />
+                  <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Inżynier</span>
                 </button>
 
-                {/* Gdy strzał osiadł w Kampanii/Rozkazie Dnia: 1 jasny złoty przycisk dalej + opcjonalna 2. kula */}
                 {shotSettled && modeId !== "piaskownica" ? (
                   <>
                     {canImproveCurrentSalvo && (
                       <button
                         type="button"
                         onClick={handleRecockSameSalvo}
-                        className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-white/18 bg-[#161310] px-2.5 py-1.5 text-xs font-semibold text-[#f3ede2] transition hover:border-[#f0c878]"
+                        className="flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-white/18 bg-[#161310] px-3 py-1.5 text-xs font-semibold text-[#f3ede2] transition hover:border-[#f0c878]"
                       >
-                        <RotateCcw className="h-3.5 w-3.5 text-[#f0c878]" />
+                        <RotateCcw
+                          className="h-3.5 w-3.5 text-[#f0c878]"
+                          aria-hidden="true"
+                        />
                         <span>2. kula</span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={handleAdvanceSalvo}
-                      className="pulse-brass-cta flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-full bg-[#d4a054] px-4 py-1.5 text-xs font-extrabold tracking-[0.05em] text-[#08070a] uppercase transition hover:bg-[#f0c878] sm:flex-initial sm:px-5 sm:text-sm"
+                      className="pulse-brass-cta flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full bg-[#d4a054] px-4 py-2 text-xs font-extrabold tracking-[0.05em] text-[#08070a] uppercase transition hover:bg-[#f0c878] sm:flex-initial sm:px-5 sm:text-sm"
                     >
                       <span>
                         {salvoIndex + 1 < campaignMissions.length
                           ? `Salwa ${salvoIndex + 2}/4`
                           : "Werdykt"}
                       </span>
-                      <ArrowRight className="h-4 w-4" />
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </>
                 ) : isFiring ? (
@@ -1760,22 +2129,22 @@ export default function WielkiTrebuszExperience({
                     <button
                       type="button"
                       onClick={handleToggleFastForward}
-                      className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-full border px-4 py-1.5 text-xs font-extrabold tracking-[0.05em] uppercase transition sm:flex-initial sm:px-5 sm:text-sm ${
+                      className={`flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full border px-4 py-2 text-xs font-extrabold tracking-[0.05em] uppercase transition sm:flex-initial sm:px-5 sm:text-sm ${
                         isFastForward
                           ? "border-[#f0c878] bg-[#d4a054] text-[#08070a]"
                           : "border-[#f0c878]/60 bg-[#1b140d] text-[#f0c878] hover:bg-[#d4a054]/25"
                       }`}
                     >
-                      <FastForward className="h-4 w-4" />
+                      <FastForward className="h-4 w-4" aria-hidden="true" />
                       <span>{isFastForward ? "2,5× aktywne" : "Przyspiesz 2,5×"}</span>
                     </button>
                   ) : (
                     <button
                       type="button"
                       disabled
-                      className="flex min-h-[38px] flex-1 cursor-wait items-center justify-center gap-1.5 rounded-full bg-[#d4a054]/40 px-4 py-1.5 text-xs font-extrabold tracking-[0.05em] text-[#f3ede2]/80 uppercase sm:flex-initial sm:px-5 sm:text-sm"
+                      className="flex min-h-[44px] flex-1 cursor-wait items-center justify-center gap-1.5 rounded-full bg-[#d4a054]/40 px-4 py-2 text-xs font-extrabold tracking-[0.05em] text-[#f3ede2]/80 uppercase sm:flex-initial sm:px-5 sm:text-sm"
                     >
-                      <Gauge className="h-4 w-4 animate-spin" />
+                      <Gauge className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Rozpęd belki…</span>
                     </button>
                   )
@@ -1786,22 +2155,24 @@ export default function WielkiTrebuszExperience({
                         type="button"
                         onClick={handleRecockSameSalvo}
                         title="Przywróć belkę do pozycji spoczynkowej"
-                        className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-white/15 bg-[#161310] px-2.5 py-1.5 text-xs font-semibold text-[#c2b7a6] transition hover:text-[#f3ede2]"
+                        className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#161310] px-3 py-1.5 text-xs font-semibold text-[#c2b7a6] transition hover:text-[#f3ede2]"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">Naciągnij</span>
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span className="sr-only sm:not-sr-only sm:inline">
+                          Naciągnij
+                        </span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={handlePullTrigger}
-                      className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-extrabold tracking-[0.05em] uppercase transition sm:flex-initial sm:px-5 sm:text-sm ${
+                      className={`flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-extrabold tracking-[0.05em] uppercase transition sm:flex-initial sm:px-5 sm:text-sm ${
                         !hasInteracted
                           ? "pulse-brass-cta bg-[#d4a054] text-[#08070a] hover:bg-[#f0c878]"
                           : "bg-[#d4a054] text-[#08070a] shadow-[0_8px_28px_rgba(212,160,84,0.34)] hover:bg-[#f0c878]"
                       }`}
                     >
-                      <Flame className="h-4 w-4" />
+                      <Flame className="h-4 w-4" aria-hidden="true" />
                       <span>
                         {modeId !== "piaskownica" && attemptInSalvo === 1
                           ? "Zwolnij spust (2/2)!"
@@ -1816,15 +2187,15 @@ export default function WielkiTrebuszExperience({
         </div>
       </section>
 
-      {/* WARSTWA 3: Ekran Finałowego Werdyktu Kampanii (po 4 salwach) */}
+      {/* WARSTWA 3: Ekran Finałowego Werdyktu Kampanii (po 4 salwach) z kartami YouTube i Ekosystemu! */}
       {campaignCompleted && (
         <div
-          className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#08070a]/84 p-3 backdrop-blur-md sm:p-6"
+          className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-[#08070a]/86 p-3 backdrop-blur-md sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="Podsumowanie kampanii oblężniczej"
         >
-          <div className="archival-frame animate-toast my-auto w-full max-w-xl rounded-2xl bg-[#110d0a] p-4 sm:p-6">
+          <div className="archival-frame animate-toast my-auto w-full max-w-2xl rounded-2xl bg-[#110d0a] p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d4a054]/25 pb-3">
               <span className="font-mono-brand text-[10.5px] font-bold tracking-[0.16em] text-[#d4a054] uppercase">
                 Werdykt Oblężniczy • Scenariusz{" "}
@@ -1860,7 +2231,6 @@ export default function WielkiTrebuszExperience({
               </div>
             </div>
 
-            {/* Porównanie pojedynku, jeśli grano z linku wyzwania znajomego */}
             {activeChallenge && activeChallenge.score > 0 && (
               <div className="mt-3.5 rounded-xl border border-[#f0c878]/35 bg-[#1b140d] px-3.5 py-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
@@ -1895,10 +2265,9 @@ export default function WielkiTrebuszExperience({
               </div>
             )}
 
-            {/* 3 metryki inżynieryjne */}
             <div className="mt-4 grid grid-cols-3 gap-2">
               <div className="rounded-xl border border-white/10 bg-[#08070a]/80 p-2.5 text-center">
-                <div className="font-mono-brand text-[9.5px] text-[#9e9383] uppercase">
+                <div className="font-mono-brand text-[9.5px] text-[#c2b7a6] uppercase">
                   Najdalszy rzut
                 </div>
                 <div className="font-mono-brand mt-0.5 text-base font-bold text-[#f3ede2] sm:text-lg">
@@ -1906,7 +2275,7 @@ export default function WielkiTrebuszExperience({
                 </div>
               </div>
               <div className="rounded-xl border border-white/10 bg-[#08070a]/80 p-2.5 text-center">
-                <div className="font-mono-brand text-[9.5px] text-[#9e9383] uppercase">
+                <div className="font-mono-brand text-[9.5px] text-[#c2b7a6] uppercase">
                   Energia uderzenia
                 </div>
                 <div className="font-mono-brand mt-0.5 text-base font-bold text-[#f0c878] sm:text-lg">
@@ -1914,7 +2283,7 @@ export default function WielkiTrebuszExperience({
                 </div>
               </div>
               <div className="rounded-xl border border-white/10 bg-[#08070a]/80 p-2.5 text-center">
-                <div className="font-mono-brand text-[9.5px] text-[#9e9383] uppercase">
+                <div className="font-mono-brand text-[9.5px] text-[#c2b7a6] uppercase">
                   Sprawność <span className="normal-case">η</span>
                 </div>
                 <div className="font-mono-brand mt-0.5 text-base font-bold text-[#4ecdc4] sm:text-lg">
@@ -1923,7 +2292,6 @@ export default function WielkiTrebuszExperience({
               </div>
             </div>
 
-            {/* Odznaki specjalne */}
             {(hadGdaniskoHit || testedLockedHinge || hadCampBackfire) && (
               <div className="mt-3 flex flex-wrap gap-1.5">
                 {hadGdaniskoHit && (
@@ -1944,16 +2312,19 @@ export default function WielkiTrebuszExperience({
               </div>
             )}
 
-            {/* Komentarz Świadka Dziejów */}
             <div className="mt-4 flex items-center gap-3 rounded-xl border border-[#d4a054]/25 bg-[#08070a]/75 p-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={
                   verdictPortraitFallback
-                    ? assetUrl("/swiadek-ref.jpg")
-                    : assetUrl("/swiadek-portrait.jpg")
+                    ? assetUrl("/swiadek-ref.webp")
+                    : assetUrl("/swiadek-portrait.webp")
                 }
                 alt="Świadek Dziejów"
+                width={48}
+                height={48}
+                loading="lazy"
+                decoding="async"
                 onError={() => setVerdictPortraitFallback(true)}
                 className="h-12 w-12 shrink-0 rounded-full border border-[#d4a054]/60 object-cover object-top"
               />
@@ -1962,48 +2333,135 @@ export default function WielkiTrebuszExperience({
               </p>
             </div>
 
-            {/* Główne akcje finałowe */}
             <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={handleOpenShare}
-                className="pulse-brass-cta flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#d4a054] px-4 py-2.5 text-xs font-extrabold tracking-[0.06em] text-[#08070a] uppercase transition hover:bg-[#f0c878] sm:col-span-2 sm:text-sm"
+                className="pulse-brass-cta flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#d4a054] px-4 py-2.5 text-xs font-extrabold tracking-[0.06em] text-[#08070a] uppercase transition hover:bg-[#f0c878] sm:col-span-2 sm:text-sm"
               >
-                <Sparkles className="h-4 w-4" />
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
                 <span>Pobierz Kartę PNG (4:5 / 9:16) i Wyzwij Znajomych</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleSwitchMode(modeId, seed)}
-                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-2 text-xs font-semibold text-[#f3ede2] transition hover:border-[#d4a054]/50"
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/6 px-3 py-2 text-xs font-semibold text-[#f3ede2] transition hover:border-[#d4a054]/50"
               >
-                <Play className="h-3.5 w-3.5 text-[#f0c878]" />
+                <Play className="h-3.5 w-3.5 text-[#f0c878]" aria-hidden="true" />
                 <span>Powtórz ten scenariusz</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleSwitchMode("piaskownica")}
-                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-[#4ecdc4]/35 bg-[#4ecdc4]/12 px-3 py-2 text-xs font-semibold text-[#7ee8e0] transition hover:bg-[#4ecdc4]/20"
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#4ecdc4]/35 bg-[#4ecdc4]/12 px-3 py-2 text-xs font-semibold text-[#7ee8e0] transition hover:bg-[#4ecdc4]/20"
               >
-                <Compass className="h-3.5 w-3.5" />
+                <Compass className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Otwórz Wolną Piaskownicę</span>
               </button>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2.5 text-[11px] text-[#9e9383]">
+            {/* Sekcja: Następna podróż ze Świadkiem Dziejów (YouTube + Grunwald + Artykuły + Atlas 3D) */}
+            <div className="mt-4 border-t border-[#d4a054]/20 pt-3.5">
+              <div className="font-mono-brand text-[10.5px] font-bold tracking-[0.16em] text-[#d4a054] uppercase">
+                Następna podróż historyczna i filmy Świadka Dziejów
+              </div>
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <a
+                  href="https://www.youtube.com/watch?v=sAvimujndDU"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => trackOutboundYouTubeClick("sAvimujndDU", "verdict")}
+                  className="group flex min-h-[52px] items-center justify-between gap-2.5 rounded-xl border border-[#e05a47]/45 bg-[#e05a47]/12 px-3 py-2.5 transition hover:border-[#ff8f7e] hover:bg-[#e05a47]/22"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-brand text-[10px] font-bold tracking-wider text-[#ff9b8c] uppercase">
+                      Film na YouTube · @swiadek_dziejow
+                    </div>
+                    <div className="font-serif-brand truncate text-xs font-bold text-[#f3ede2] sm:text-sm">
+                      Polska za Kazimierza Wielkiego
+                    </div>
+                  </div>
+                  <ExternalLink
+                    className="h-4 w-4 shrink-0 text-[#ff9b8c] transition group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+
+                <a
+                  href={`${SITE_ORIGIN}/historia-polski/grunwald/`}
+                  onClick={() => trackEcoCrossNav("hp-grunwald", "verdict")}
+                  className="group flex min-h-[52px] items-center justify-between gap-2.5 rounded-xl border border-[#d4a054]/35 bg-[#161310] px-3 py-2.5 transition hover:border-[#f0c878] hover:bg-[#1c1712]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-brand text-[10px] font-bold tracking-wider text-[#f0c878] uppercase">
+                      Historia Polski · Rozdział VII
+                    </div>
+                    <div className="font-serif-brand truncate text-xs font-bold text-[#f3ede2] sm:text-sm">
+                      Wielka Wojna i Grunwald 1410
+                    </div>
+                  </div>
+                  <ArrowRight
+                    className="h-4 w-4 shrink-0 text-[#f0c878] transition group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+
+                <a
+                  href={`${SITE_ORIGIN}/artykuly-historyczne/polska-za-kazimierza-wielkiego-reformy-zamki-akademia-krakowska`}
+                  onClick={() => trackEcoCrossNav("article-kazimierz-wielki", "verdict")}
+                  className="group flex min-h-[52px] items-center justify-between gap-2.5 rounded-xl border border-white/12 bg-[#161310] px-3 py-2.5 transition hover:border-[#d4a054]/60 hover:bg-[#1c1712]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-brand text-[10px] font-bold tracking-wider text-[#4ecdc4] uppercase">
+                      Esej źródłowy · Zamki i obronność
+                    </div>
+                    <div className="font-serif-brand truncate text-xs font-bold text-[#f3ede2] sm:text-sm">
+                      Polska za Kazimierza Wielkiego
+                    </div>
+                  </div>
+                  <ArrowRight
+                    className="h-4 w-4 shrink-0 text-[#4ecdc4] transition group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+
+                <a
+                  href="https://atlas.swiadek-dziejow.pl/?event=grunwald"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => trackEcoCrossNav("atlas-grunwald", "verdict")}
+                  className="group flex min-h-[52px] items-center justify-between gap-2.5 rounded-xl border border-[#4ecdc4]/30 bg-[#161310] px-3 py-2.5 transition hover:border-[#7ee8e0] hover:bg-[#1c1712]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-brand text-[10px] font-bold tracking-wider text-[#7ee8e0] uppercase">
+                      Atlas Świata 3D
+                    </div>
+                    <div className="font-serif-brand truncate text-xs font-bold text-[#f3ede2] sm:text-sm">
+                      Grunwald 1410 na Globusie 3D
+                    </div>
+                  </div>
+                  <ExternalLink
+                    className="h-4 w-4 shrink-0 text-[#7ee8e0] transition group-hover:translate-x-0.5"
+                    aria-hidden="true"
+                  />
+                </a>
+              </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2.5 text-xs text-[#c2b7a6]">
               <button
                 type="button"
                 onClick={() => setSourcesOpen(true)}
-                className="text-left text-[#4ecdc4] underline-offset-2 hover:underline"
+                className="min-h-[44px] text-left text-[#4ecdc4] underline-offset-2 hover:underline"
               >
                 Skąd to wiemy? Źródła (Kowno 1362, Bellifortis 1405) i mity 1410 →
               </button>
               <button
                 type="button"
                 onClick={() => setCampaignCompleted(false)}
-                className="hover:text-[#f3ede2]"
+                className="min-h-[44px] px-2 hover:text-[#f3ede2]"
               >
                 Wróć do widoku 3D
               </button>
@@ -2012,15 +2470,17 @@ export default function WielkiTrebuszExperience({
         </div>
       )}
 
-      {/* Szuflada „Skąd to wiemy? Fakty źródłowe kontra mity” */}
-      <HistoricalSourcesDrawer
-        open={sourcesOpen}
-        onClose={() => setSourcesOpen(false)}
-      />
+      {/* Leniwie ładowana szuflada źródeł historycznych (0 KB GSAP na starcie!) */}
+      {sourcesOpen && (
+        <DynamicHistoricalSourcesDrawer
+          open={sourcesOpen}
+          onClose={() => setSourcesOpen(false)}
+        />
+      )}
 
-      {/* Modal generowania kart PNG 4:5 i 9:16 oraz linku pojedynku */}
+      {/* Leniwie ładowany modal generowania kart PNG 4:5 i 9:16 */}
       {shareOpen && (
-        <ShareCardModal
+        <DynamicShareCardModal
           isOpen={shareOpen}
           onClose={() => setShareOpen(false)}
           score={effectiveShareScore}

@@ -1,29 +1,31 @@
 import type { Metadata, Viewport } from "next";
 import { Playfair_Display, Space_Grotesk, JetBrains_Mono } from "next/font/google";
-import Script from "next/script";
 import { CANONICAL_URL, SITE_ORIGIN, BASE_PATH } from "@/lib/config";
 import "./globals.css";
 
 const playfair = Playfair_Display({
   variable: "--font-serif",
   subsets: ["latin", "latin-ext"],
-  style: ["normal", "italic"],
+  style: ["normal"],
   display: "swap",
-  weight: ["400", "600", "700", "800"],
+  preload: false,
+  weight: ["700"],
 });
 
 const spaceGrotesk = Space_Grotesk({
   variable: "--font-body",
   subsets: ["latin", "latin-ext"],
   display: "swap",
-  weight: ["400", "500", "600", "700"],
+  preload: true,
+  weight: ["400", "600", "700"],
 });
 
 const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
   subsets: ["latin", "latin-ext"],
   display: "swap",
-  weight: ["400", "500", "700"],
+  preload: false,
+  weight: ["500", "700"],
 });
 
 export const viewport: Viewport = {
@@ -38,14 +40,25 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_ORIGIN),
   title: "Wielki Trebusz: Tajemnica Palca Spustowego (3D) | Świadek Dziejów",
   description:
-    "Interaktywny eksponat i minigra 3D Świadka Dziejów. Naciągnij 16-metrową średniowieczną blidę, wygnij żelazny palec spustowy, odkryj fizykę potrójnego wahadła Lagrange’a i skrusz ceglany mur zamku Zakonu — albo zbombarduj własny obóz!",
-  alternates: {
-    canonical: CANONICAL_URL,
+    "Symulator średniowiecznej blidy 3D Świadka Dziejów. Ustaw kąt palca spustowego, zbadaj wahadło Lagrange’a (RK4) i skrusz mur zamku Zakonu.",
+  robots: {
+    index: true,
+    follow: true,
+    "max-image-preview": "large",
+    "max-snippet": -1,
+    "max-video-preview": -1,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
   },
   openGraph: {
     title: "Wielki Trebusz: Tajemnica Palca Spustowego (3D) | Świadek Dziejów",
     description:
-      "9 na 10 graczy przy złym kącie żelaznego palca posyła 100-kilowy głaz we własny obóz oblężniczy. Odkryj fizykę średniowiecznej blidy w 3D i rzuć wyzwanie znajomym!",
+      "9 na 10 graczy przy złym kącie żelaznego palca posyła 100-kilowy głaz we własny obóz oblężniczy. Odkryj fizykę średniowiecznej blidy w 3D!",
     url: CANONICAL_URL,
     siteName: "Świadek Dziejów",
     locale: "pl_PL",
@@ -70,6 +83,7 @@ export const metadata: Metadata = {
 
 const swiadekOrganization = {
   "@type": "Organization",
+  "@id": `${SITE_ORIGIN}/#organization`,
   name: "Świadek Dziejów",
   url: `${SITE_ORIGIN}/`,
   sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
@@ -77,6 +91,7 @@ const swiadekOrganization = {
 
 const swiadekWebSite = {
   "@type": "WebSite",
+  "@id": `${SITE_ORIGIN}/#website`,
   name: "Świadek Dziejów",
   url: `${SITE_ORIGIN}/`,
 };
@@ -84,12 +99,14 @@ const swiadekWebSite = {
 const structuredData = {
   "@context": "https://schema.org",
   "@graph": [
+    swiadekOrganization,
+    swiadekWebSite,
     {
       "@type": "VideoGame",
       "@id": `${CANONICAL_URL}#videogame`,
       name: "Wielki Trebusz: Tajemnica Palca Spustowego (3D)",
       description:
-        "Interaktywny eksponat i minigra 3D Świadka Dziejów. Naciągnij 16-metrową średniowieczną blidę, wygnij żelazny palec spustowy, odkryj fizykę potrójnego wahadła Lagrange’a i skrusz ceglany mur zamku Zakonu.",
+        "Symulator średniowiecznej blidy 3D Świadka Dziejów. Ustaw kąt palca spustowego, zbadaj wahadło Lagrange’a (RK4) i skrusz mur zamku Zakonu.",
       url: CANONICAL_URL,
       inLanguage: "pl-PL",
       image: `${SITE_ORIGIN}${BASE_PATH}/api/og`,
@@ -97,10 +114,9 @@ const structuredData = {
       gamePlatform: ["Web Browser"],
       applicationCategory: "Game",
       operatingSystem: "Any",
-      author: swiadekOrganization,
-      publisher: swiadekOrganization,
-      sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
-      isPartOf: swiadekWebSite,
+      author: { "@id": `${SITE_ORIGIN}/#organization` },
+      publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+      isPartOf: { "@id": `${SITE_ORIGIN}/#website` },
     },
     {
       "@type": "LearningResource",
@@ -112,10 +128,9 @@ const structuredData = {
       inLanguage: "pl-PL",
       learningResourceType: "Interactive Simulation",
       educationalUse: ["Simulation", "Self Study"],
-      author: swiadekOrganization,
-      publisher: swiadekOrganization,
-      sameAs: ["https://www.youtube.com/@swiadek_dziejow"],
-      isPartOf: swiadekWebSite,
+      author: { "@id": `${SITE_ORIGIN}/#organization` },
+      publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+      isPartOf: { "@id": `${SITE_ORIGIN}/#website` },
     },
   ],
 };
@@ -128,7 +143,6 @@ export default function RootLayout({
   return (
     <html lang="pl" className="dark">
       <head>
-        <link rel="preload" as="image" href={`${BASE_PATH}/swiadek-portrait.jpg`} />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
@@ -139,10 +153,6 @@ export default function RootLayout({
       >
         <div className="film-grain" aria-hidden="true" />
         {children}
-        <Script
-          src="https://app.mumro.io/api/website-analytics/script.js?p=wa_DRu7oiXMoXiW117JsnANN4fb"
-          strategy="afterInteractive"
-        />
       </body>
     </html>
   );

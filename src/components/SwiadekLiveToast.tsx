@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { assetUrl } from "@/lib/config";
 import type { VoiceSubtitlePayload } from "@/types/trebuchet";
@@ -12,8 +12,8 @@ interface SwiadekLiveToastProps {
   onReplay: () => void;
 }
 
-const PRIMARY_PORTRAIT_URL = assetUrl("/swiadek-portrait.jpg");
-const FALLBACK_PORTRAIT_URL = assetUrl("/swiadek-ref.jpg");
+const PRIMARY_PORTRAIT_URL = assetUrl("/swiadek-portrait.webp");
+const FALLBACK_PORTRAIT_URL = assetUrl("/swiadek-ref.webp");
 
 export function SwiadekLiveToast({
   subtitle,
@@ -25,13 +25,6 @@ export function SwiadekLiveToast({
     "primary"
   );
 
-  // Wstępne podgrzanie portretu w pamięci przeglądarki jeszcze przed 1. dymkiem
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const pre = new window.Image();
-    pre.src = PRIMARY_PORTRAIT_URL;
-  }, []);
-
   if (!subtitle) return null;
 
   return (
@@ -39,21 +32,21 @@ export function SwiadekLiveToast({
       className={`pointer-events-none fixed left-1/2 z-30 w-[min(93vw,430px)] -translate-x-1/2 transition-opacity duration-200 lg:left-4 lg:translate-x-0 ${
         isDragging3D ? "opacity-35" : "opacity-100"
       }`}
-      style={{ top: "calc(env(safe-area-inset-top, 0px) + 52px)" }}
+      style={{ top: "calc(env(safe-area-inset-top, 0px) + 104px)" }}
       role="status"
       aria-live="polite"
     >
       <div
         key={subtitle.clipId + "-" + subtitle.subtitlePl.slice(0, 12)}
-        className="animate-toast flex items-center gap-2.5 rounded-2xl border border-[#d4a054]/35 bg-[#0c0a08]/86 px-2.5 py-2 shadow-[0_14px_38px_rgba(0,0,0,0.68)] backdrop-blur-md"
+        className="animate-toast flex items-center gap-2.5 rounded-2xl border border-[#d4a054]/35 bg-[#0c0a08]/88 px-2.5 py-2 shadow-[0_14px_38px_rgba(0,0,0,0.68)] backdrop-blur-md"
       >
-        {/* Klikalny medalion Świadka do powtórzenia kwestii */}
+        {/* Klikalny medalion Świadka do powtórzenia kwestii (>= 44x44px WCAG) */}
         <button
           type="button"
           onClick={onReplay}
           title="Powtórz komentarz Świadka Dziejów"
           aria-label="Powtórz komentarz Świadka Dziejów"
-          className={`pointer-events-auto relative h-10 w-10 shrink-0 overflow-hidden rounded-full border bg-[#161310] transition ${
+          className={`pointer-events-auto relative h-11 w-11 shrink-0 overflow-hidden rounded-full border bg-[#161310] transition ${
             subtitle.isAudioPlaying && !isMuted
               ? "border-[#f0c878] shadow-[0_0_18px_rgba(240,200,120,0.5)]"
               : "border-[#d4a054]/55 hover:border-[#f0c878]"
@@ -68,8 +61,10 @@ export function SwiadekLiveToast({
                   : FALLBACK_PORTRAIT_URL
               }
               alt=""
-              loading="eager"
-              decoding="sync"
+              width={44}
+              height={44}
+              loading="lazy"
+              decoding="async"
               onError={() =>
                 setImgStage((prev) =>
                   prev === "primary" ? "fallback" : "monogram"
@@ -79,7 +74,7 @@ export function SwiadekLiveToast({
             />
           ) : (
             <span className="font-serif-brand flex h-full w-full items-center justify-center text-xs font-bold text-[#f0c878]">
-              ŚD
+              SD
             </span>
           )}
           <span className="absolute right-0 bottom-0 flex h-3.5 w-3.5 items-center justify-center rounded-tl-md bg-[#08070a]/90 text-[#f0c878]">

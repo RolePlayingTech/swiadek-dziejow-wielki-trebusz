@@ -742,7 +742,7 @@ export async function GET(req: NextRequest): Promise<Response> {
                             color: "#f0c878",
                           }}
                         >
-                          ŚD
+                          SD
                         </div>
                       )}
                     </div>

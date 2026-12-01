@@ -19,6 +19,7 @@ import {
   SCORE_CAP,
   type GameModeId,
 } from "@/lib/config";
+import { trackGameShareCard } from "@/lib/analytics";
 import {
   encodeUnsignedChallenge,
   formatSeedCode,
@@ -648,12 +649,12 @@ export function ShareCardModal({
     if (!isOpen) return;
     let alive = true;
     (async () => {
-      const primary = await loadHtmlImage(assetUrl("/swiadek-portrait.jpg"));
+      const primary = await loadHtmlImage(assetUrl("/swiadek-portrait.webp"));
       if (primary) {
         if (alive) setPortraitImg(primary);
         return;
       }
-      const fallback = await loadHtmlImage(assetUrl("/swiadek-ref.jpg"));
+      const fallback = await loadHtmlImage(assetUrl("/swiadek-ref.webp"));
       if (alive) setPortraitImg(fallback);
     })();
     return () => {
@@ -680,7 +681,7 @@ export function ShareCardModal({
           return;
         }
       }
-      const staticScene = await loadHtmlImage(assetUrl("/scenes/siege-backdrop.jpg"));
+      const staticScene = await loadHtmlImage(assetUrl("/scenes/siege-backdrop.webp"));
       if (alive) setBackdropImg(staticScene);
     })();
     return () => {
@@ -1356,6 +1357,7 @@ export function ShareCardModal({
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+      trackGameShareCard(format);
       setShareStatus("Pobrano kartę PNG w pełnej rozdzielczości.");
     } finally {
       setIsExporting(false);
@@ -1366,12 +1368,13 @@ export function ShareCardModal({
     try {
       await navigator.clipboard.writeText(viralChallengeCopy);
       setCopiedLink(true);
+      trackGameShareCard(format);
       setShareStatus("Skopiowano wiralowe wyzwanie z linkiem pojedynku!");
       setTimeout(() => setCopiedLink(false), 2600);
     } catch {
       setShareStatus("Nie udało się skopiować automatycznie — zaznacz link poniżej.");
     }
-  }, [viralChallengeCopy]);
+  }, [viralChallengeCopy, format]);
 
   const handleNativeShare = useCallback(async () => {
     setIsExporting(true);
@@ -1395,6 +1398,7 @@ export function ShareCardModal({
             navigator.canShare({ files: [pngFile] })
           ) {
             await navigator.share(shareDataWithFile);
+            trackGameShareCard(format);
             setShareStatus("Wysłano kartę i link wyzwania!");
             return;
           }
@@ -1405,6 +1409,7 @@ export function ShareCardModal({
           text: viralChallengeCopy,
           url: effectiveShareUrl,
         });
+        trackGameShareCard(format);
         setShareStatus("Udostępniono wyzwanie!");
         return;
       }
@@ -1422,6 +1427,7 @@ export function ShareCardModal({
     clampedScore,
     effectiveShareUrl,
     exportCanvasBlob,
+    format,
     handleCopyChallengeLink,
     renderCardToCanvas,
     seedCode,
@@ -1459,7 +1465,7 @@ export function ShareCardModal({
             type="button"
             onClick={onClose}
             aria-label="Zamknij okno udostępniania"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#d4a054]/30 bg-[#161310] text-[#c2b7a6] transition hover:border-[#f0c878] hover:text-[#f3ede2]"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#d4a054]/30 bg-[#161310] text-[#c2b7a6] transition hover:border-[#f0c878] hover:text-[#f3ede2]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -1560,7 +1566,7 @@ export function ShareCardModal({
                     value={rawCallsign}
                     onChange={(e) => setRawCallsign(e.target.value)}
                     placeholder="np. Marek spod Malborka"
-                    className="min-h-[42px] w-full rounded-xl border border-[#d4a054]/35 bg-[#08070a] px-3.5 py-2 text-sm text-[#f3ede2] placeholder-[#9e9383]/60 focus:border-[#f0c878] focus:outline-none"
+                    className="min-h-[44px] w-full rounded-xl border border-[#d4a054]/35 bg-[#08070a] px-3.5 py-2 text-sm text-[#f3ede2] placeholder-[#9e9383]/60 focus:border-[#f0c878] focus:outline-none"
                   />
                   {sanitizedLocalCallsign ? (
                     <Sparkles
